@@ -1,5 +1,18 @@
 const SHEET_NAME = 'Fees';
 const HEADERS = ['Receipt No', 'Date', 'Student Name', 'Parent Name', 'Phone', 'Course', 'Batch', 'Fee Period', 'Amount', 'Payment Mode', 'Balance Due', 'Collected By', 'Remarks'];
+const STATUS_COL = HEADERS.length + 1; // Column N (14) tracks receipt status (blank/Active vs Reverted)
+
+function ensureStatusHeader(sheet) {
+  const headerVal = String(sheet.getRange(1, STATUS_COL).getDisplayValue() || '').trim();
+  if (!headerVal) {
+    sheet.getRange(1, STATUS_COL).setValue('Status');
+  }
+}
+
+function isVoidReceiptStatus(val) {
+  const clean = String(val == null ? '' : val).trim().toLowerCase();
+  return clean === 'reverted' || clean === 'void';
+}
 
 function jsonOutput(value) {
   return ContentService.createTextOutput(JSON.stringify(value)).setMimeType(ContentService.MimeType.JSON);
@@ -38,6 +51,44 @@ function doPost(e) {
   try {
     const data = JSON.parse(e && e.postData && e.postData.contents || '{}');
     if (!validSecret(data.secret)) return jsonOutput({ok: false, message: 'Unauthorized request.'});
+
+    const action = String(data.action || '').trim().toLowerCase();
+    if (action === 'revert') {
+      const targetReceipt = cleanCell(data.receiptNo, 50);
+      if (!targetReceipt) {
+        return jsonOutput({ok: false, code: 'RECEIPT_REQUIRED', message: 'Receipt number is required to revert.'});
+      }
+      lock = LockService.getScriptLock();
+      lock.waitLock(30000);
+      const sheet = ensureSheet();
+      const lastRow = sheet.getLastRow();
+      if (lastRow < 2) {
+        return jsonOutput({ok: false, code: 'RECEIPT_NOT_FOUND', message: 'Receipt ' + targetReceipt + ' was not found.'});
+      }
+      const receiptCells = sheet.getRange(2, 1, lastRow - 1, 1).getDisplayValues();
+      const targetUpper = targetReceipt.toUpperCase();
+      let foundRow = -1;
+      let foundReceiptNo = targetReceipt;
+      for (let i = 0; i < receiptCells.length; i++) {
+        const cellVal = String(receiptCells[i][0] || '').trim();
+        if (cellVal.toUpperCase() === targetUpper) {
+          foundRow = i + 2;
+          foundReceiptNo = cellVal;
+          break;
+        }
+      }
+      if (foundRow === -1) {
+        return jsonOutput({ok: false, code: 'RECEIPT_NOT_FOUND', message: 'Receipt ' + targetReceipt + ' was not found.'});
+      }
+      ensureStatusHeader(sheet);
+      const currentStatus = String(sheet.getRange(foundRow, STATUS_COL).getDisplayValue() || '').trim();
+      if (isVoidReceiptStatus(currentStatus)) {
+        return jsonOutput({ok: true, receiptNo: foundReceiptNo, status: currentStatus, alreadyReverted: true});
+      }
+      sheet.getRange(foundRow, STATUS_COL).setValue('Reverted');
+      return jsonOutput({ok: true, receiptNo: foundReceiptNo, status: 'Reverted'});
+    }
+
     const studentName = cleanCell(data.studentName, 100);
     const phone = String(data.phone == null ? '' : data.phone).trim().replace(/^['"]+/, '').replace(/[\u0000-\u001f\u007f]/g, '').slice(0, 30);
     const amount = Number(data.amount);
@@ -92,16 +143,19 @@ function doGet(e) {
     const sheet = ensureSheet();
     const lastRow = sheet.getLastRow();
     if (lastRow < 2) return jsonOutput({ok: true, records: []});
-    const values = sheet.getRange(2, 1, lastRow - 1, HEADERS.length).getDisplayValues();
+    const numCols = Math.max(HEADERS.length, sheet.getLastColumn());
+    const values = sheet.getRange(2, 1, lastRow - 1, numCols).getDisplayValues();
     const search = String(params.search || '').trim().toLowerCase();
     const date = String(params.date || '').trim();
     const records = values.map(function(row) {
       return {
         receiptNo: row[0], date: row[1], studentName: row[2], parentName: row[3], phone: row[4],
         course: row[5], batch: row[6], feePeriod: row[7], amount: Number(String(row[8]).replace(/,/g, '')) || 0,
-        paymentMode: row[9], balanceDue: Number(String(row[10]).replace(/,/g, '')) || 0, collectedBy: row[11], remarks: row[12]
+        paymentMode: row[9], balanceDue: Number(String(row[10]).replace(/,/g, '')) || 0, collectedBy: row[11], remarks: row[12],
+        status: numCols >= STATUS_COL ? String(row[STATUS_COL - 1] || '').trim() : ''
       };
     }).filter(function(record) {
+      if (isVoidReceiptStatus(record.status)) return false;
       const matchesSearch = !search || [record.receiptNo, record.studentName, record.parentName, record.phone].join(' ').toLowerCase().indexOf(search) !== -1;
       const matchesDate = !date || record.date === date;
       return matchesSearch && matchesDate;

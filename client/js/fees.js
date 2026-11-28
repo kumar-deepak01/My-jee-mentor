@@ -150,6 +150,24 @@ export function initFeesPage(){
     node.classList.toggle('is-success',Boolean(message)&&!error);
   };
 
+  let toastTimer=null;
+  const showToast=(message,isError=false)=>{
+    let toast=document.querySelector('[data-fees-toast]');
+    if(!toast){
+      toast=document.createElement('div');
+      toast.className='fees-toast';
+      toast.dataset.feesToast='1';
+      toast.setAttribute('role','status');
+      toast.setAttribute('aria-live','polite');
+      document.body.appendChild(toast);
+    }
+    toast.textContent=message;
+    toast.classList.toggle('is-error',isError);
+    toast.hidden=false;
+    clearTimeout(toastTimer);
+    toastTimer=setTimeout(()=>{toast.hidden=true},4500);
+  };
+
   const showDueTrackerView=(updateHistory=true)=>{
     if(mainView)mainView.hidden=true;
     if(mainHead)mainHead.hidden=true;
@@ -277,12 +295,17 @@ export function initFeesPage(){
         <td>${escapeHtml(record.course)}${record.batch?`<small>${escapeHtml(record.batch)}</small>`:''}</td>
         <td>₹${escapeHtml(formatMoney(record.amount))}</td>
         <td>${escapeHtml(record.paymentMode)}</td>
-        <td><button type="button" class="fees-download-again" data-fees-download="${index}">Download PDF Again</button></td>
+        <td>
+          <div class="fees-row-actions">
+            <button type="button" class="fees-download-again" data-fees-download="${index}">Download PDF Again</button>
+            <button type="button" class="fees-revert-btn" data-fees-revert="${index}" title="Revert receipt ${escapeHtml(record.receiptNo)}">Revert</button>
+          </div>
+        </td>
       </tr>`;
     }).join(''):'<tr><td colspan="7" class="fees-empty-row">No fee records match this search.</td></tr>';
   };
 
-  const loadHistory=async(forceFull=false)=>{
+  const loadHistory=async(forceFull=false,statusOverride='')=>{
     setStatus(historyStatus,'Loading fee records…');
     rows.innerHTML='<tr><td colspan="7">Loading from Google Sheets…</td></tr>';
     if(forceFull)filters.reset();
@@ -313,7 +336,7 @@ export function initFeesPage(){
       }
 
       drawRows();
-      setStatus(historyStatus,`${records.length} record${records.length===1?'':'s'} loaded.`);
+      setStatus(historyStatus,statusOverride||`${records.length} record${records.length===1?'':'s'} loaded.`);
       if(Object.keys(query).length===0){
         allRecords=records;
         updateFeeAnalyticsData(allRecords);
@@ -356,6 +379,50 @@ export function initFeesPage(){
       if(!record)return;
       download.disabled=true;
       try{await downloadReceiptPdf(record)}catch(error){setStatus(historyStatus,error.message,true)}finally{download.disabled=false}
+      return;
+    }
+    const revertBtn=event.target.closest('[data-fees-revert]');
+    if(revertBtn){
+      const record=records[Number(revertBtn.dataset.feesRevert)];
+      if(!record||!record.receiptNo)return;
+      const confirmed=window.confirm(
+        `Are you sure you want to revert receipt ${record.receiptNo} for ${record.studentName} (₹${formatMoney(record.amount)})? This will mark the fee as unpaid and restore their due status.`
+      );
+      if(!confirmed)return;
+
+      const rowEl=revertBtn.closest('tr');
+      const rowButtons=rowEl?Array.from(rowEl.querySelectorAll('button')):[revertBtn];
+      const origLabel=revertBtn.textContent;
+      rowButtons.forEach(btn=>{btn.disabled=true});
+      revertBtn.textContent='Reverting…';
+      setStatus(historyStatus,`Reverting receipt ${record.receiptNo}…`);
+
+      try{
+        await api('revert',{
+          method:'POST',
+          headers:{'content-type':'application/json'},
+          body:JSON.stringify({receiptNo:record.receiptNo})
+        });
+        const targetNo=String(record.receiptNo).trim().toUpperCase();
+        records=records.filter(r=>String(r.receiptNo||'').trim().toUpperCase()!==targetNo);
+        allRecords=allRecords.filter(r=>String(r.receiptNo||'').trim().toUpperCase()!==targetNo);
+        drawRows();
+        updateFeeAnalyticsData(allRecords);
+        if(dueTracker){
+          dueTracker.updateData(students,allRecords.length?allRecords:records,{});
+          updateDueBadge(dueTracker.getAttentionCount());
+        }
+        const successMsg=`Receipt ${record.receiptNo} reverted. ${record.studentName}'s due status has been restored.`;
+        showToast(successMsg);
+        await loadHistory(true,successMsg);
+      }catch(error){
+        if(error.status===401){showLogin('Session expired. Please sign in again.');return}
+        const errMsg=error.message||'Could not revert receipt.';
+        setStatus(historyStatus,errMsg,true);
+        showToast(errMsg,true);
+        rowButtons.forEach(btn=>{btn.disabled=false});
+        revertBtn.textContent=origLabel;
+      }
       return;
     }
     if(event.target.closest('[data-fees-refresh]'))loadHistory(true);

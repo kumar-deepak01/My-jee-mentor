@@ -560,6 +560,8 @@ export class FeeAnalyticsController {
 
     rawRecords.forEach(r => {
       if (!r) return;
+      const receiptStatus = String(r.status || '').trim().toLowerCase();
+      if (r.reverted === true || receiptStatus === 'reverted' || receiptStatus === 'void') return;
       const parsedDate = parseDateSafe(r.date);
       if (!parsedDate) {
         unparseableDates++;

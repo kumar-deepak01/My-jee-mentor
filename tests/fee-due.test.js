@@ -16,11 +16,15 @@ import {
   validateStudentData,
   calculateStudentLedger,
   calculateDueMetrics,
+  isReceiptReverted,
   TRACKING_START_DATE
 } from '../client/js/fee-due-calc.js';
 import {
   isExcludedStudentStatus,
-  filterVisibleStudents
+  filterVisibleStudents,
+  isRevertedFeeRecord,
+  filterActiveFeeRecords,
+  revertFeeReceipt
 } from '../server/_fees-handler.js';
 
 test('parseAdmissionDate handles varied formats and 2-digit years', () => {
@@ -591,4 +595,90 @@ test('calculateDueMetrics excludes needsAttention and inactive students from act
   assert.equal(metrics.needsAttentionCount, 1);
   assert.equal(metrics.totalActiveStudents, 4);
   assert.equal(metrics.totalStudents, 6);
+});
+
+test('Reverted receipts are excluded from matching, ledger paid totals, and due metrics (restoring student due status)', () => {
+  const student = {
+    studentId: 'MJM029',
+    studentName: 'Aiza khanam',
+    parentName: 'Mohsin khan',
+    studentMobile: '7801070426',
+    parentMobile: '7801070426',
+    monthlyFee: 3000,
+    admissionDate: '21/07/2026',
+    status: 'Active'
+  };
+
+  const refDate = new Date(2026, 10, 29); // 29 Nov 2026 (2 cycles: 21 Oct, 21 Nov)
+  const receiptsBeforeRevert = [
+    { receiptNo: 'MJM-2026-0029', studentName: 'Aiza khanam', phone: '917801070426', amount: 2500, date: '2026-10-21' },
+    { receiptNo: 'MJM-2026-0058', studentName: 'Aiza khanam', phone: '917801070426', amount: 3000, date: '2026-10-31' }
+  ];
+
+  // With both active receipts, student is PAID
+  const paidLedger = calculateStudentLedger(student, receiptsBeforeRevert, refDate);
+  assert.equal(paidLedger.status, 'PAID');
+  assert.equal(paidLedger.outstanding, 0);
+  assert.equal(paidLedger.totalPaid, 5500);
+
+  // After MJM-2026-0058 is reverted, it must be ignored in matching, ledger, and metrics
+  const receiptsAfterRevert = [
+    receiptsBeforeRevert[0],
+    { ...receiptsBeforeRevert[1], status: 'Reverted' }
+  ];
+
+  assert.ok(!isReceiptReverted(receiptsBeforeRevert[0]));
+  assert.ok(isReceiptReverted(receiptsAfterRevert[1]));
+  assert.ok(isReceiptReverted({ receiptNo: 'X', status: ' void ' }));
+  assert.ok(isReceiptReverted({ receiptNo: 'Y', reverted: true }));
+
+  const { studentReceiptsMap, audit } = matchReceiptsToStudents([student], receiptsAfterRevert);
+  assert.equal(audit.matchedCount, 1);
+  assert.equal(studentReceiptsMap.get('MJM029').length, 1);
+
+  const restoredLedger = calculateStudentLedger(student, studentReceiptsMap.get('MJM029'), refDate);
+  assert.equal(restoredLedger.status, 'OVERDUE');
+  assert.equal(restoredLedger.monthsPending, 1);
+  assert.equal(restoredLedger.outstanding, 3000);
+  assert.equal(restoredLedger.totalPaid, 2500);
+
+  // Collected today metric also ignores reverted receipts
+  const metrics = calculateDueMetrics(
+    [restoredLedger],
+    [
+      { date: '2026-11-29', amount: 2500 },
+      { date: '2026-11-29', amount: 3000, status: 'Reverted' }
+    ],
+    refDate
+  );
+  assert.equal(metrics.collectedTodayAmount, 2500);
+  assert.equal(metrics.overdueAmount, 3000);
+});
+
+test('Server filterActiveFeeRecords and revertFeeReceipt exclude reverted records and validate requests', async () => {
+  assert.ok(isRevertedFeeRecord({ status: 'Reverted' }));
+  assert.ok(isRevertedFeeRecord({ status: ' void ' }));
+  assert.ok(isRevertedFeeRecord({ reverted: true }));
+  assert.ok(!isRevertedFeeRecord({ receiptNo: 'MJM-2026-0058', status: '' }));
+
+  const activeOnly = filterActiveFeeRecords([
+    { receiptNo: 'MJM-2026-0060', amount: 2500 },
+    { receiptNo: 'MJM-2026-0058', amount: 3000, status: 'Reverted' },
+    { receiptNo: 'MJM-2026-0057', amount: 9000, status: 'Active' }
+  ]);
+  assert.deepEqual(activeOnly.map(r => r.receiptNo), ['MJM-2026-0060', 'MJM-2026-0057']);
+
+  await assert.rejects(() => revertFeeReceipt('', async () => ({})), /Receipt number is required/);
+
+  let capturedCall = null;
+  const result = await revertFeeReceipt(' MJM-2026-0058 ', async (method, opts) => {
+    capturedCall = { method, opts };
+    return { ok: true, receiptNo: 'MJM-2026-0058', status: 'Reverted' };
+  });
+
+  assert.equal(capturedCall.method, 'POST');
+  assert.deepEqual(capturedCall.opts, { body: { action: 'revert', receiptNo: 'MJM-2026-0058' } });
+  assert.equal(result.ok, true);
+  assert.equal(result.receiptNo, 'MJM-2026-0058');
+  assert.equal(result.status, 'Reverted');
 });

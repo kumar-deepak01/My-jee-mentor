@@ -190,6 +190,19 @@ export function computeCycleDate(admissionDate, cycleIndex) {
 }
 
 const EXCLUDED_STUDENT_STATUSES = new Set(['left', 'inactive', 'no']);
+const REVERTED_RECEIPT_STATUSES = new Set(['reverted', 'void']);
+
+/**
+ * Returns true if a receipt has been voided/reverted and must be ignored.
+ */
+export function isReceiptReverted(record) {
+  if (!record) return false;
+  if (record.reverted === true) return true;
+  const clean = typeof record.status === 'string' || typeof record.status === 'number'
+    ? String(record.status).trim().toLowerCase()
+    : '';
+  return REVERTED_RECEIPT_STATUSES.has(clean);
+}
 
 /**
  * Checks if student status is explicitly excluded (Left, Inactive, No — case-insensitive, trimmed).
@@ -366,6 +379,7 @@ export function matchReceiptsToStudents(students = [], feeRecords = []) {
   };
 
   for (const receipt of feeRecords) {
+    if (isReceiptReverted(receipt)) continue;
     let matchedStudent = null;
     let matchMethod = '';
 
@@ -566,9 +580,10 @@ export function calculateStudentLedger(student, feeRecords = [], referenceDate =
   const dueDay = admissionDate.getDate();
   const dueDayOrdinal = getOrdinalSuffix(dueDay);
 
-  // 1. Find all payments for this student
+  // 1. Find all active (non-reverted) payments for this student
   // If feeRecords is already pre-matched to this student, use them directly; otherwise filter with isPaymentForStudent.
   const matchingPayments = feeRecords.filter(r => {
+    if (isReceiptReverted(r)) return false;
     if (r._matchedStudentId && r._matchedStudentId === studentId.toUpperCase()) {
       return true;
     }
@@ -761,8 +776,9 @@ export function calculateDueMetrics(studentLedgers = [], feeRecords = [], refere
     }
   }
 
-  // Calculate collected today from feeRecords
+  // Calculate collected today from active (non-reverted) feeRecords
   const collectedTodayAmount = feeRecords.reduce((sum, r) => {
+    if (isReceiptReverted(r)) return sum;
     const d = parseAdmissionDate(r.date);
     if (d && getKolkataYmd(d) === refYmd) {
       return sum + (Number(r.amount) || 0);

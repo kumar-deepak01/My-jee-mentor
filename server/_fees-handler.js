@@ -142,6 +142,22 @@ async function callSheet(method,{query={},body}={}){
   }
 }
 
+const REVERTED_RECEIPT_STATUSES = new Set(['reverted', 'void']);
+
+export function isRevertedFeeRecord(record) {
+  if (!record) return false;
+  if (record.reverted === true) return true;
+  const clean = typeof record.status === 'string' || typeof record.status === 'number'
+    ? String(record.status).trim().toLowerCase()
+    : '';
+  return REVERTED_RECEIPT_STATUSES.has(clean);
+}
+
+export function filterActiveFeeRecords(records) {
+  if (!Array.isArray(records)) return [];
+  return records.filter(r => !isRevertedFeeRecord(r));
+}
+
 /**
  * Direct read helper for Finance summary calculations.
  * Uses SHEET_SECRET to read fee receipts without user session crossing.
@@ -150,7 +166,7 @@ export async function fetchRawFeeRecords(){
   if(!process.env.SHEET_WEBAPP_URL || !process.env.SHEET_SECRET) return [];
   try{
     const result=await callSheet('GET',{query:{}});
-    return Array.isArray(result?.records)?result.records:[];
+    return filterActiveFeeRecords(result?.records);
   }catch(err){
     console.warn('fetchRawFeeRecords failed:', err.message);
     return [];
@@ -159,6 +175,11 @@ export async function fetchRawFeeRecords(){
 
 let studentsCache = null;
 let studentsCacheTime = 0;
+
+export function invalidateFeesCaches() {
+  studentsCache = null;
+  studentsCacheTime = 0;
+}
 const CACHE_TTL_MS = 60 * 1000;
 const EXCLUDED_STUDENT_STATUSES = new Set(['left', 'inactive', 'no']);
 
@@ -248,6 +269,33 @@ export function logFeesError(label,error){
   console.error(label,{name:String(error?.name||'Error'),message:sanitizedMessage(error),...(error?.code?{code:String(error.code)}:{}),...(error?.status?{status:Number(error.status)}:{})});
 }
 
+export async function revertFeeReceipt(receiptNo, callSheetFn = callSheet) {
+  const cleanReceiptNo = text(receiptNo, 50);
+  if (!cleanReceiptNo) {
+    throw new FeesError(400, 'RECEIPT_REQUIRED', 'Receipt number is required to revert.');
+  }
+  let result;
+  try {
+    result = await callSheetFn('POST', { body: { action: 'revert', receiptNo: cleanReceiptNo } });
+  } catch (err) {
+    if (err instanceof FeesError && /Student name, valid phone/i.test(err.message)) {
+      throw new FeesError(
+        502,
+        'SHEET_SCRIPT_UPDATE_REQUIRED',
+        'Update and redeploy server/apps-script/Code.gs in Google Apps Script to enable reverting receipts.'
+      );
+    }
+    throw err;
+  }
+  invalidateFeesCaches();
+  return {
+    ok: true,
+    receiptNo: result?.receiptNo || cleanReceiptNo,
+    status: result?.status || 'Reverted',
+    alreadyReverted: Boolean(result?.alreadyReverted)
+  };
+}
+
 export async function handleFeesRequest(request){
   try{
     requireAdminConfig();
@@ -263,6 +311,10 @@ export async function handleFeesRequest(request){
       }
       if(action==='logout')return json({ok:true},200,{'set-cookie':clearCookie()});
       if(!hasSession(request))throw new FeesError(401,'LOGIN_REQUIRED','Please enter the admin password again.');
+      if(action==='revert'){
+        const reverted=await revertFeeReceipt(body?.receiptNo);
+        return json(reverted,200);
+      }
       if(action!=='collect')throw new FeesError(404,'ACTION_NOT_FOUND','This fee action is not available.');
       const record=validateRecord(body);
       let saved;
@@ -283,7 +335,16 @@ export async function handleFeesRequest(request){
         }
       }
       if(!saved||!saved.receiptNo||!saved.record)throw new FeesError(502,'SHEET_SAVE_UNCONFIRMED','Google Sheets did not return a saved receipt. No receipt was generated.');
+      invalidateFeesCaches();
       return json({ok:true,receiptNo:saved.receiptNo,record:{...saved.record,phone:record.phone}},201);
+    }
+    if(method==='DELETE'){
+      checkOrigin(request);
+      if(!hasSession(request))throw new FeesError(401,'LOGIN_REQUIRED','Please enter the admin password again.');
+      const body=await request.json().catch(()=>({}));
+      const receiptNo=body?.receiptNo??url.searchParams.get('receiptNo');
+      const reverted=await revertFeeReceipt(receiptNo);
+      return json(reverted,200);
     }
     if(method==='GET'){
       if(!hasSession(request))throw new FeesError(401,'LOGIN_REQUIRED','Enter the admin password to view fee records.');
@@ -297,7 +358,7 @@ export async function handleFeesRequest(request){
       const search=text(url.searchParams.get('search'),100),date=text(url.searchParams.get('date'),10);
       if(date&&!/^\d{4}-\d{2}-\d{2}$/.test(date))throw new FeesError(400,'DATE_INVALID','Select a valid date filter.');
       const result=await callSheet('GET',{query:{search,date}});
-      return json({ok:true,records:Array.isArray(result?.records)?result.records:[]});
+      return json({ok:true,records:filterActiveFeeRecords(result?.records)});
     }
     throw new FeesError(405,'METHOD_NOT_ALLOWED','Method not allowed.');
   }catch(error){
