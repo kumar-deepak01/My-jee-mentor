@@ -8,6 +8,7 @@ import {
   formatDateDisplay,
   formatMonthYear,
   isStudentActive,
+  isStudentExcluded,
   isPaymentForStudent,
   nameMatches,
   normalizeName,
@@ -17,6 +18,10 @@ import {
   calculateDueMetrics,
   TRACKING_START_DATE
 } from '../client/js/fee-due-calc.js';
+import {
+  isExcludedStudentStatus,
+  filterVisibleStudents
+} from '../server/_fees-handler.js';
 
 test('parseAdmissionDate handles varied formats and 2-digit years', () => {
   // DD/MM/YYYY
@@ -63,16 +68,56 @@ test('getOrdinalSuffix formats ordinal numbers', () => {
   assert.equal(getOrdinalSuffix(31), '31st');
 });
 
-test('isStudentActive checks active status correctly', () => {
+test('isStudentActive and isStudentExcluded handle Active, Yes, empty, Left, Inactive, No', () => {
   assert.ok(isStudentActive('Active'));
   assert.ok(isStudentActive('active'));
   assert.ok(isStudentActive('enrolled'));
   assert.ok(isStudentActive('yes'));
   assert.ok(isStudentActive('true'));
+  assert.ok(isStudentActive('   '));
+  assert.ok(isStudentActive(''));
   assert.ok(isStudentActive(null)); // default active
   assert.ok(!isStudentActive('Inactive'));
   assert.ok(!isStudentActive('left'));
+  assert.ok(!isStudentActive('no'));
   assert.ok(!isStudentActive('false'));
+
+  assert.ok(isStudentExcluded('Left'));
+  assert.ok(isStudentExcluded('  lEfT  '));
+  assert.ok(isStudentExcluded('Inactive'));
+  assert.ok(isStudentExcluded(' inActive '));
+  assert.ok(isStudentExcluded('No'));
+  assert.ok(isStudentExcluded(' NO '));
+
+  assert.ok(!isStudentExcluded('Active'));
+  assert.ok(!isStudentExcluded('Yes'));
+  assert.ok(!isStudentExcluded(''));
+  assert.ok(!isStudentExcluded('   '));
+  assert.ok(!isStudentExcluded(null));
+});
+
+test('Server filterVisibleStudents hard-excludes Left, Inactive, and No while keeping Active, Yes, and empty', () => {
+  assert.ok(isExcludedStudentStatus('Left'));
+  assert.ok(isExcludedStudentStatus(' inactive '));
+  assert.ok(isExcludedStudentStatus('NO'));
+  assert.ok(!isExcludedStudentStatus('Active'));
+  assert.ok(!isExcludedStudentStatus('Yes'));
+  assert.ok(!isExcludedStudentStatus(''));
+
+  const input = [
+    { studentId: 'MJM001', studentName: 'Active Student', status: 'Active' },
+    { studentId: 'MJM002', studentName: 'Yes Student', status: ' yes ' },
+    { studentId: 'MJM003', studentName: 'Empty Status', status: '' },
+    { studentId: 'MJM004', studentName: 'Hiya Shah', status: ' Left ' },
+    { studentId: 'MJM005', studentName: 'Inactive Student', status: 'INACTIVE' },
+    { studentId: 'MJM006', studentName: 'No Student', status: ' no ' }
+  ];
+
+  const visible = filterVisibleStudents(input);
+  assert.deepEqual(
+    visible.map(s => s.studentId),
+    ['MJM001', 'MJM002', 'MJM003']
+  );
 });
 
 test('Month-end clamping: Admitted 31/07/2026 clamps across months', () => {

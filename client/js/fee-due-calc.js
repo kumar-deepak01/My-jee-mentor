@@ -189,12 +189,24 @@ export function computeCycleDate(admissionDate, cycleIndex) {
   return new Date(targetYear, targetMonth, clampedDay, 0, 0, 0, 0);
 }
 
+const EXCLUDED_STUDENT_STATUSES = new Set(['left', 'inactive', 'no']);
+
+/**
+ * Checks if student status is explicitly excluded (Left, Inactive, No — case-insensitive, trimmed).
+ */
+export function isStudentExcluded(status) {
+  if (status == null) return false;
+  const clean = String(status).trim().toLowerCase();
+  return EXCLUDED_STUDENT_STATUSES.has(clean);
+}
+
 /**
  * Checks if student status is considered active (case-insensitive, trimmed).
  */
 export function isStudentActive(status) {
-  if (!status) return true; // Default to active if omitted
+  if (status == null) return true;
   const clean = String(status).trim().toLowerCase();
+  if (!clean) return true; // Default to active if omitted or whitespace
   return clean === 'active' || clean === 'yes' || clean === 'true' || clean === 'enrolled';
 }
 
@@ -508,7 +520,8 @@ export function calculateStudentLedger(student, feeRecords = [], referenceDate =
   const studentName = String(student?.studentName || '').trim();
   const parentName = String(student?.parentName || '').trim();
   const statusStr = String(student?.status || 'Active').trim();
-  const active = isStudentActive(statusStr);
+  const excluded = isStudentExcluded(statusStr);
+  const active = !excluded && isStudentActive(statusStr);
 
   const trackingStartDateStr = options.trackingStartDate !== undefined ? options.trackingStartDate : TRACKING_START_DATE;
   const trackingStartDate = trackingStartDateStr ? parseAdmissionDate(trackingStartDateStr) : null;
@@ -544,6 +557,7 @@ export function calculateStudentLedger(student, feeRecords = [], referenceDate =
       daysLeft: 0,
       monthsPending: 0,
       active,
+      excluded,
       needsAttention: true,
       attentionReason: reasons.join(', ')
     };
@@ -709,6 +723,7 @@ export function calculateStudentLedger(student, feeRecords = [], referenceDate =
     daysLeft,
     monthsPending,
     active,
+    excluded,
     needsAttention: false,
     attentionReason: '',
     notes: student?.notes || ''
@@ -717,13 +732,13 @@ export function calculateStudentLedger(student, feeRecords = [], referenceDate =
 
 /**
  * Calculates aggregates and KPI metrics across all students.
- * Excludes students marked with needsAttention or inactive from active totals.
+ * Excludes students marked with needsAttention, excluded, or inactive from active totals.
  */
 export function calculateDueMetrics(studentLedgers = [], feeRecords = [], referenceDate = new Date()) {
   const refYmd = getKolkataYmd(referenceDate);
 
-  // Filter out inactive and needsAttention students for primary KPIs
-  const activeStudents = studentLedgers.filter(s => s.active && !s.needsAttention);
+  // Filter out excluded, inactive, and needsAttention students for primary KPIs
+  const activeStudents = studentLedgers.filter(s => !s.excluded && s.active && !s.needsAttention);
   const attentionStudents = studentLedgers.filter(s => s.needsAttention);
 
   let dueTodayCount = 0;

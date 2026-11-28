@@ -36,6 +36,11 @@ function cleanText(value) {
   return String(value == null ? '' : value).trim().replace(/[\u0000-\u001f\u007f]/g, '');
 }
 
+function isExcludedStudentStatus(status) {
+  const clean = cleanText(status).toLowerCase();
+  return clean === 'left' || clean === 'inactive' || clean === 'no';
+}
+
 function parseMonthlyFee(val) {
   if (val == null) return 0;
   if (typeof val === 'number') return isFinite(val) ? val : 0;
@@ -103,9 +108,11 @@ function fetchStudents() {
     const row = displayValues[r];
     const studentId = idCol >= 0 ? cleanText(row[idCol]) : '';
     const studentName = nameCol >= 0 ? cleanText(row[nameCol]) : '';
+    const status = statusCol >= 0 ? cleanText(row[statusCol]) : '';
 
-    // Skip fully empty row
+    // Skip fully empty row or explicitly excluded students (Left, Inactive, No)
     if (!studentId && !studentName) continue;
+    if (isExcludedStudentStatus(status)) continue;
 
     students.push({
       studentId: studentId,
@@ -118,7 +125,7 @@ function fetchStudents() {
       subject: subjectCol >= 0 ? cleanText(row[subjectCol]) : '',
       monthlyFee: feeCol >= 0 ? parseMonthlyFee(row[feeCol]) : 0,
       admissionDate: admissionCol >= 0 ? cleanText(row[admissionCol]) : '',
-      status: statusCol >= 0 ? cleanText(row[statusCol]) : '',
+      status: status,
       notes: notesCol >= 0 ? cleanText(row[notesCol]) : ''
     });
   }

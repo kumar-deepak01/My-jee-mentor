@@ -23,6 +23,7 @@ import {
   getKolkataYmd,
   matchReceiptsToStudents,
   validateStudentData,
+  isStudentExcluded,
   TRACKING_START_DATE
 } from './fee-due-calc.js';
 import { formatInr, formatCount, formatKolkataDate } from './fee-analytics.js';
@@ -514,7 +515,7 @@ export function initDueTracker({ onCollect, onBackToAnalytics, onSyncRequested }
     if (kpiCollectedAmount) kpiCollectedAmount.textContent = formatInr(metrics.collectedTodayAmount);
 
     // Update tab counts
-    const activeLedgers = studentLedgers.filter(s => (s.active || inactiveCheckbox?.checked) && !s.needsAttention);
+    const activeLedgers = studentLedgers.filter(s => !s.excluded && (s.active || inactiveCheckbox?.checked) && !s.needsAttention);
     if (tabCountAll) tabCountAll.textContent = formatCount(activeLedgers.length);
     if (tabCountToday) tabCountToday.textContent = formatCount(activeLedgers.filter(s => s.status === 'DUE TODAY').length);
     if (tabCountOverdue) tabCountOverdue.textContent = formatCount(activeLedgers.filter(s => s.status === 'OVERDUE').length);
@@ -530,7 +531,8 @@ export function initDueTracker({ onCollect, onBackToAnalytics, onSyncRequested }
     const showInactive = Boolean(inactiveCheckbox?.checked);
 
     let filtered = studentLedgers.filter(ledger => {
-      // 1. Inactive filter
+      // 1. Excluded & Inactive filter (Left, Inactive, No stay hidden even if Show Inactive is checked)
+      if (ledger.excluded) return false;
       if (!showInactive && !ledger.active) return false;
 
       // 2. Tab filter
@@ -899,7 +901,7 @@ export function initDueTracker({ onCollect, onBackToAnalytics, onSyncRequested }
         return;
       }
 
-      rawStudents = students;
+      rawStudents = students.filter(s => !isStudentExcluded(s?.status));
       rawFeeRecords = Array.isArray(feeRecords) ? feeRecords : [];
 
       populateDropdowns();

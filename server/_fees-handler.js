@@ -160,6 +160,25 @@ export async function fetchRawFeeRecords(){
 let studentsCache = null;
 let studentsCacheTime = 0;
 const CACHE_TTL_MS = 60 * 1000;
+const EXCLUDED_STUDENT_STATUSES = new Set(['left', 'inactive', 'no']);
+
+/**
+ * Returns true when a student's Status marks them excluded from the website
+ * (Left, Inactive, or No — case-insensitive, trimmed).
+ */
+export function isExcludedStudentStatus(status) {
+  if (status == null) return false;
+  const clean = String(status).trim().toLowerCase();
+  return EXCLUDED_STUDENT_STATUSES.has(clean);
+}
+
+/**
+ * Filters out excluded students from a student list.
+ */
+export function filterVisibleStudents(students) {
+  if (!Array.isArray(students)) return [];
+  return students.filter(s => !isExcludedStudentStatus(s?.status));
+}
 
 export async function fetchStudentsFeed(force = false) {
   if (!force && studentsCache && (Date.now() - studentsCacheTime < CACHE_TTL_MS)) {
@@ -204,11 +223,12 @@ export async function fetchStudentsFeed(force = false) {
         message: payload?.message || 'Google Sheets students feed did not confirm the request.'
       };
     }
+    const visibleStudents = filterVisibleStudents(payload.students);
     studentsCache = {
       ok: true,
-      count: payload.count || (Array.isArray(payload.students) ? payload.students.length : 0),
+      count: visibleStudents.length,
       generatedAt: payload.generatedAt || new Date().toISOString(),
-      students: Array.isArray(payload.students) ? payload.students : []
+      students: visibleStudents
     };
     studentsCacheTime = Date.now();
     return studentsCache;
