@@ -126,6 +126,8 @@ function createEmptyStore() {
   return {
     faculty: [],
     doubts: [],
+    loginAttempts: {},
+    revokedSessions: [],
     settings: {
       rate_per_question: DEFAULT_RATE_PER_QUESTION,
       updated_at: now
@@ -137,6 +139,8 @@ function normalizeStoreDoc(parsed) {
   return {
     faculty: Array.isArray(parsed?.faculty) ? parsed.faculty : [],
     doubts: Array.isArray(parsed?.doubts) ? parsed.doubts : [],
+    loginAttempts: parsed?.loginAttempts && typeof parsed.loginAttempts === 'object' ? parsed.loginAttempts : {},
+    revokedSessions: Array.isArray(parsed?.revokedSessions) ? parsed.revokedSessions : [],
     settings: {
       rate_per_question: Number(parsed?.settings?.rate_per_question) > 0
         ? Number(parsed.settings.rate_per_question)
@@ -177,6 +181,9 @@ async function getSqliteDb() {
         id TEXT PRIMARY KEY,
         name TEXT NOT NULL,
         pin_hash TEXT NOT NULL,
+        login_id TEXT NOT NULL DEFAULT '',
+        password_hash TEXT NOT NULL DEFAULT '',
+        session_version INTEGER NOT NULL DEFAULT 0,
         active INTEGER NOT NULL DEFAULT 1,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
@@ -194,12 +201,18 @@ async function getSqliteDb() {
       );
       CREATE INDEX IF NOT EXISTS idx_doubts_created_at ON doubts(created_at DESC);
       CREATE INDEX IF NOT EXISTS idx_doubts_faculty_id ON doubts(faculty_id);
+      CREATE TABLE IF NOT EXISTS faculty_login_attempts (key TEXT PRIMARY KEY, count INTEGER NOT NULL, window_until INTEGER NOT NULL, locked_until INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS faculty_revoked_sessions (id TEXT PRIMARY KEY, expires_at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS settings (
         id INTEGER PRIMARY KEY CHECK (id = 1),
         rate_per_question REAL NOT NULL DEFAULT 25,
         updated_at TEXT NOT NULL
       );
     `);
+    const facultyColumns = db.prepare('PRAGMA table_info(faculty)').all().map(column => column.name);
+    if (!facultyColumns.includes('login_id')) db.exec("ALTER TABLE faculty ADD COLUMN login_id TEXT NOT NULL DEFAULT ''");
+    if (!facultyColumns.includes('password_hash')) db.exec("ALTER TABLE faculty ADD COLUMN password_hash TEXT NOT NULL DEFAULT ''");
+    if (!facultyColumns.includes('session_version')) db.exec('ALTER TABLE faculty ADD COLUMN session_version INTEGER NOT NULL DEFAULT 0');
 
     const existingSettings = db.prepare('SELECT rate_per_question, updated_at FROM settings WHERE id = 1').get();
     if (!existingSettings) {
@@ -218,7 +231,7 @@ async function getSqliteDb() {
 
 function readSqliteSnapshot(db) {
   if (!db) return readLocalJsonStore();
-  const faculty = db.prepare('SELECT id, name, pin_hash, active, created_at, updated_at FROM faculty ORDER BY name COLLATE NOCASE ASC').all();
+  const faculty = db.prepare('SELECT id, name, pin_hash, login_id, password_hash, session_version, active, created_at, updated_at FROM faculty ORDER BY name COLLATE NOCASE ASC').all();
   const doubts = db.prepare('SELECT id, faculty_id, subject, question, video_url, video_file_url, rate_at_submit, created_at FROM doubts ORDER BY created_at DESC').all();
   const settings = db.prepare('SELECT rate_per_question, updated_at FROM settings WHERE id = 1').get() || {
     rate_per_question: DEFAULT_RATE_PER_QUESTION,
@@ -303,11 +316,103 @@ export async function getFacultyById(facultyId) {
   return snapshot.faculty.find(f => f.id === facultyId) || null;
 }
 
-export async function createFaculty({ name, pin }) {
+export async function findDoubtFacultyByLoginId(loginId) {
+  const normalized = String(loginId || '').trim().toLocaleLowerCase('en-US');
+  if (!normalized) return null;
+  const snapshot = await getDoubtsSnapshot();
+  return snapshot.faculty.find(f => String(f.login_id || '').trim().toLocaleLowerCase('en-US') === normalized) || null;
+}
+
+export async function updateFacultyLoginAttempts(keys, { success = false, now = Date.now() } = {}) {
+  const uniqueKeys = [...new Set(keys)];
+  const update = store => {
+    for (const [key, entry] of Object.entries(store.loginAttempts)) {
+      if (!entry || (entry.windowUntil <= now && entry.lockedUntil <= now)) delete store.loginAttempts[key];
+    }
+    let locked = false;
+    for (const key of uniqueKeys) {
+      const current = store.loginAttempts[key];
+      if (current?.lockedUntil > now) locked = true;
+    }
+    if (locked) return { locked: true, blocked: false };
+    if (success) {
+      for (const key of uniqueKeys) delete store.loginAttempts[key];
+      return { locked: false, blocked: false };
+    }
+    let blocked = false;
+    for (const key of uniqueKeys) {
+      const current = store.loginAttempts[key];
+      const entry = current && current.windowUntil > now
+        ? current
+        : { count: 0, windowUntil: now + 15 * 60 * 1000, lockedUntil: 0 };
+      entry.count++;
+      if (entry.count >= 5) entry.lockedUntil = now + 15 * 60 * 1000;
+      store.loginAttempts[key] = entry;
+      blocked ||= entry.lockedUntil > now;
+    }
+    return { locked: false, blocked };
+  };
+  const db = useBlobStorage() ? null : await getSqliteDb();
+  if (!db) {
+    const { result } = await mutateDocumentStore(update);
+    return result;
+  }
+  const transaction = db.transaction(() => {
+    db.prepare('DELETE FROM faculty_login_attempts WHERE window_until <= ? AND locked_until <= ?').run(now, now);
+    let locked = false;
+    for (const key of uniqueKeys) {
+      const row = db.prepare('SELECT count, window_until AS windowUntil, locked_until AS lockedUntil FROM faculty_login_attempts WHERE key = ?').get(key);
+      if (row?.lockedUntil > now) locked = true;
+    }
+    if (locked) return { locked: true, blocked: false };
+    if (success) {
+      const remove = db.prepare('DELETE FROM faculty_login_attempts WHERE key = ?');
+      for (const key of uniqueKeys) remove.run(key);
+      return { locked: false, blocked: false };
+    }
+    let blocked = false;
+    const write = db.prepare('INSERT INTO faculty_login_attempts (key, count, window_until, locked_until) VALUES (?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET count=excluded.count, window_until=excluded.window_until, locked_until=excluded.locked_until');
+    for (const key of uniqueKeys) {
+      const current = db.prepare('SELECT count, window_until AS windowUntil, locked_until AS lockedUntil FROM faculty_login_attempts WHERE key = ?').get(key);
+      const entry = current && current.windowUntil > now ? current : { count: 0, windowUntil: now + 15 * 60 * 1000, lockedUntil: 0 };
+      entry.count++;
+      if (entry.count >= 5) entry.lockedUntil = now + 15 * 60 * 1000;
+      write.run(key, entry.count, entry.windowUntil, entry.lockedUntil);
+      blocked ||= entry.lockedUntil > now;
+    }
+    return { locked: false, blocked };
+  });
+  return transaction();
+}
+
+export async function revokeFacultySession(sessionId, expiresAt) {
+  const db = useBlobStorage() ? null : await getSqliteDb();
+  if (!db) {
+    await mutateDocumentStore(store => {
+      store.revokedSessions = store.revokedSessions.filter(item => item.expiresAt > Date.now());
+      if (!store.revokedSessions.some(item => item.id === sessionId)) store.revokedSessions.push({ id: sessionId, expiresAt });
+    });
+    return;
+  }
+  db.prepare('DELETE FROM faculty_revoked_sessions WHERE expires_at <= ?').run(Date.now());
+  db.prepare('INSERT OR IGNORE INTO faculty_revoked_sessions (id, expires_at) VALUES (?, ?)').run(sessionId, expiresAt);
+}
+
+export async function isFacultySessionRevoked(sessionId) {
+  const db = useBlobStorage() ? null : await getSqliteDb();
+  if (!db) {
+    const snapshot = await getDoubtsSnapshot();
+    return snapshot.revokedSessions.some(item => item.id === sessionId && item.expiresAt > Date.now());
+  }
+  return Boolean(db.prepare('SELECT 1 FROM faculty_revoked_sessions WHERE id = ? AND expires_at > ?').get(sessionId, Date.now()));
+}
+
+export async function createFaculty({ name, loginId, password }) {
   const cleanName = String(name || '').trim();
   const now = new Date().toISOString();
   const id = `fac_${randomUUID()}`;
-  const pinHash = hashPin(pin);
+  const cleanLoginId = String(loginId || '').trim();
+  const passwordHash = hashPin(password);
 
   const db = useBlobStorage() ? null : await getSqliteDb();
   if (!db) {
@@ -319,11 +424,14 @@ export async function createFaculty({ name, pin }) {
         err.code = 'DUPLICATE_FACULTY';
         throw err;
       }
-      const record = { id, name: cleanName, pin_hash: pinHash, active: 1, created_at: now, updated_at: now };
+      if (store.faculty.some(f => String(f.login_id || '').trim().toLowerCase() === cleanLoginId.toLowerCase())) {
+        const err = new Error('A login ID is already in use.'); err.status = 409; err.code = 'DUPLICATE_LOGIN_ID'; throw err;
+      }
+      const record = { id, name: cleanName, pin_hash: '', login_id: cleanLoginId, password_hash: passwordHash, session_version: 0, active: 1, created_at: now, updated_at: now };
       store.faculty.push(record);
       return record;
     });
-    return { id: result.id, name: result.name, active: true, created_at: result.created_at };
+    return { id: result.id, name: result.name, login_id: result.login_id, active: true, created_at: result.created_at };
   }
 
   const existing = db.prepare('SELECT id FROM faculty WHERE lower(trim(name)) = lower(trim(?))').get(cleanName);
@@ -334,14 +442,18 @@ export async function createFaculty({ name, pin }) {
     throw err;
   }
 
-  db.prepare(
-    'INSERT INTO faculty (id, name, pin_hash, active, created_at, updated_at) VALUES (?, ?, ?, 1, ?, ?)'
-  ).run(id, cleanName, pinHash, now, now);
+  if (db.prepare('SELECT id FROM faculty WHERE lower(trim(login_id)) = lower(trim(?))').get(cleanLoginId)) {
+    const err = new Error('A login ID is already in use.'); err.status = 409; err.code = 'DUPLICATE_LOGIN_ID'; throw err;
+  }
 
-  return { id, name: cleanName, active: true, created_at: now };
+  db.prepare(
+    'INSERT INTO faculty (id, name, pin_hash, login_id, password_hash, active, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 1, ?, ?)'
+  ).run(id, cleanName, '', cleanLoginId, passwordHash, now, now);
+
+  return { id, name: cleanName, login_id: cleanLoginId, active: true, created_at: now };
 }
 
-export async function updateFaculty({ id, name, pin, active }) {
+export async function updateFaculty({ id, name, loginId, password, active }) {
   const now = new Date().toISOString();
   const db = useBlobStorage() ? null : await getSqliteDb();
 
@@ -362,17 +474,23 @@ export async function updateFaculty({ id, name, pin, active }) {
         err.code = 'DUPLICATE_FACULTY';
         throw err;
       }
+      const nextLoginId = loginId !== undefined ? String(loginId).trim() : String(current.login_id || '');
+      if (nextLoginId && store.faculty.some(f => f.id !== id && String(f.login_id || '').trim().toLowerCase() === nextLoginId.toLowerCase())) {
+        const err = new Error('Another faculty member already uses this login ID.'); err.status = 409; err.code = 'DUPLICATE_LOGIN_ID'; throw err;
+      }
       const updated = {
         ...current,
         name: nextName,
-        pin_hash: pin ? hashPin(pin) : current.pin_hash,
+        login_id: nextLoginId,
+        password_hash: password ? hashPin(password) : current.password_hash,
+        session_version: Number(current.session_version || 0) + (Boolean(password) || active === false || active === 0 ? 1 : 0),
         active: active !== undefined ? (active ? 1 : 0) : current.active,
         updated_at: now
       };
       store.faculty[idx] = updated;
       return updated;
     });
-    return { id: result.id, name: result.name, active: Boolean(Number(result.active)), updated_at: result.updated_at };
+    return { id: result.id, name: result.name, login_id: result.login_id, active: Boolean(Number(result.active)), updated_at: result.updated_at };
   }
 
   const current = db.prepare('SELECT * FROM faculty WHERE id = ?').get(id);
@@ -390,18 +508,23 @@ export async function updateFaculty({ id, name, pin, active }) {
     err.code = 'DUPLICATE_FACULTY';
     throw err;
   }
-  const nextPinHash = pin ? hashPin(pin) : current.pin_hash;
+  const nextLoginId = loginId !== undefined ? String(loginId).trim() : String(current.login_id || '');
+  const dupLogin = nextLoginId ? db.prepare('SELECT id FROM faculty WHERE id != ? AND lower(trim(login_id)) = lower(trim(?))').get(id, nextLoginId) : null;
+  if (dupLogin) { const err = new Error('Another faculty member already uses this login ID.'); err.status = 409; err.code = 'DUPLICATE_LOGIN_ID'; throw err; }
+  const nextPasswordHash = password ? hashPin(password) : current.password_hash;
   const nextActive = active !== undefined ? (active ? 1 : 0) : current.active;
 
-  db.prepare('UPDATE faculty SET name = ?, pin_hash = ?, active = ?, updated_at = ? WHERE id = ?').run(
+  db.prepare('UPDATE faculty SET name = ?, login_id = ?, password_hash = ?, session_version = session_version + ?, active = ?, updated_at = ? WHERE id = ?').run(
     nextName,
-    nextPinHash,
+    nextLoginId,
+    nextPasswordHash,
+    password || active === false || active === 0 ? 1 : 0,
     nextActive,
     now,
     id
   );
 
-  return { id, name: nextName, active: Boolean(nextActive), updated_at: now };
+  return { id, name: nextName, login_id: nextLoginId, active: Boolean(nextActive), updated_at: now };
 }
 
 export async function getRateSettings() {

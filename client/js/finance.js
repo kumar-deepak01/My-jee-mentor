@@ -179,6 +179,11 @@ export function financePageMarkup() {
               <span>Sync Now</span>
             </button>
 
+            <a href="/admin/doubts" class="btn-fn-doubts" title="Open Doubt Tracker">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 18h.01M9.1 9a3 3 0 015.8 1c0 2-3 2-3 5"/><circle cx="12" cy="12" r="10"/></svg>
+              <span>Doubt Tracker</span>
+            </a>
+
             <!-- User Menu -->
             <div class="finance-user-menu">
               <button type="button" class="finance-user-btn" data-fn-user-toggle>

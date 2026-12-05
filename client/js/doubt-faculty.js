@@ -1,5 +1,4 @@
 const ENDPOINT = '/api/doubts';
-const THEME_KEY = 'myjeementor-theme';
 const MAX_VIDEO_BYTES = 20 * 1024 * 1024;
 const ALLOWED_VIDEO_TYPES = new Set([
   'video/mp4',
@@ -50,15 +49,6 @@ const formatFileSize = bytes => {
   const mb = (Number(bytes) || 0) / (1024 * 1024);
   return `${mb.toFixed(2)} MB`;
 };
-
-function applySavedTheme() {
-  let dark = false;
-  try {
-    dark = localStorage.getItem(THEME_KEY) === 'dark';
-  } catch {}
-  document.documentElement.classList.toggle('dark-theme', dark);
-  return dark;
-}
 
 async function api(action, options = {}) {
   const { query, ...fetchOptions } = options;
@@ -117,13 +107,8 @@ function initFacultyDoubtPortal() {
   const root = document.getElementById('doubt-app');
   if (!root) return;
 
-  const token = root.dataset.facultyToken || '';
-  applySavedTheme();
-
   let state = {
-    facultyList: [],
     subjects: ['Physics', 'Chemistry', 'Mathematics', 'Biology', 'Science', 'Other'],
-    ratePerQuestion: 25,
     loggedIn: false,
     dashboard: null,
     pendingFile: null,
@@ -131,12 +116,10 @@ function initFacultyDoubtPortal() {
   };
 
   function render() {
-    const isDark = document.documentElement.classList.contains('dark-theme');
     const fac = state.dashboard?.faculty;
     const recent = state.dashboard?.recentDoubts || [];
     const todayCount = state.dashboard?.todayCount ?? 0;
     const todayEarnings = state.dashboard?.todayEarnings ?? 0;
-    const rate = state.dashboard?.ratePerQuestion ?? state.ratePerQuestion;
 
     root.innerHTML = `
       <div class="dt-shell">
@@ -151,44 +134,13 @@ function initFacultyDoubtPortal() {
             </div>
             <div class="dt-topbar-actions">
               ${fac ? `<span class="dt-user-chip">👤 ${escapeHtml(fac.name)}</span>` : ''}
-              <button type="button" class="dt-btn-sm" data-dt-theme aria-label="Toggle theme">${isDark ? '☀️ Light' : '🌙 Dark'}</button>
-              ${state.loggedIn ? `
-                <button type="button" class="dt-btn-sm" data-dt-refresh>↻ Refresh</button>
-                <button type="button" class="dt-btn-sm is-danger" data-dt-logout>Logout</button>
-              ` : ''}
+              <button type="button" class="dt-btn-sm is-danger" data-dt-logout>Logout</button>
             </div>
           </div>
         </header>
 
         <main class="dt-main">
-          ${!state.loggedIn ? `
-            <section class="dt-card dt-auth-card">
-              <div class="dt-card-head">
-                <div>
-                  <span class="eyebrow">FACULTY SIGN IN</span>
-                  <h1>Enter your PIN</h1>
-                  <p class="dt-card-sub">Select your name from the admin-approved faculty list and enter your personal PIN.</p>
-                </div>
-              </div>
-              <form class="dt-form" data-dt-login-form>
-                <label class="dt-field">
-                  Faculty Name *
-                  <select name="facultyId" required>
-                    <option value="">Select your name</option>
-                    ${state.facultyList.map(f => `<option value="${escapeHtml(f.id)}">${escapeHtml(f.name)}</option>`).join('')}
-                  </select>
-                </label>
-                <label class="dt-field">
-                  Faculty PIN *
-                  <input name="pin" type="password" required autocomplete="current-password" minlength="4" maxlength="32" placeholder="Enter your PIN">
-                </label>
-                <button class="btn btn-primary" type="submit" data-dt-login-btn>Unlock Doubt Tracker</button>
-                <p class="dt-status" data-dt-login-status role="status" aria-live="polite">
-                  ${state.facultyList.length === 0 ? 'No active faculty profiles found yet. Ask Admin to add faculty first.' : ''}
-                </p>
-              </form>
-            </section>
-          ` : `
+          ${state.loggedIn ? `
             <!-- Today's Summary KPIs -->
             <section class="dt-kpi-grid" aria-label="Today's summary">
               <article class="dt-kpi-card">
@@ -201,12 +153,7 @@ function initFacultyDoubtPortal() {
                 <strong class="dt-kpi-value" data-dt-today-earnings>${escapeHtml(formatInr(todayEarnings))}</strong>
                 <span class="dt-kpi-meta">Calculated at submitted rate snapshot</span>
               </article>
-              <article class="dt-kpi-card is-navy">
-                <span class="dt-kpi-label">Current Rate / Doubt</span>
-                <strong class="dt-kpi-value">${escapeHtml(formatInr(rate))}</strong>
-                <span class="dt-kpi-meta">Managed by Admin / Finance</span>
-              </article>
-            </section>
+</section>
 
             <!-- Submit Doubt Card -->
             <section class="dt-card">
@@ -304,7 +251,7 @@ function initFacultyDoubtPortal() {
                 </div>
               `}
             </section>
-          `}
+          ` : ''}
         </main>
       </div>
 
@@ -323,53 +270,12 @@ function initFacultyDoubtPortal() {
   }
 
   function bindEvents() {
-    root.querySelector('[data-dt-theme]')?.addEventListener('click', () => {
-      const next = !document.documentElement.classList.contains('dark-theme');
-      document.documentElement.classList.toggle('dark-theme', next);
-      try {
-        localStorage.setItem(THEME_KEY, next ? 'dark' : 'light');
-      } catch {}
-      render();
-    });
-
-    root.querySelector('[data-dt-refresh]')?.addEventListener('click', () => bootstrap());
-
     root.querySelector('[data-dt-logout]')?.addEventListener('click', async () => {
       try {
-        await api('faculty-logout', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+        await fetch('/api/faculty?action=logout', { method: 'POST', credentials: 'same-origin' });
       } catch {}
-      state.loggedIn = false;
-      state.dashboard = null;
-      state.pendingFile = null;
-      render();
+      location.assign('/login.html');
     });
-
-    const loginForm = root.querySelector('[data-dt-login-form]');
-    if (loginForm) {
-      loginForm.addEventListener('submit', async event => {
-        event.preventDefault();
-        const statusEl = root.querySelector('[data-dt-login-status]');
-        const btn = root.querySelector('[data-dt-login-btn]');
-        btn.disabled = true;
-        statusEl.className = 'dt-status';
-        statusEl.textContent = 'Verifying PIN…';
-        try {
-          const data = Object.fromEntries(new FormData(loginForm));
-          const res = await api('faculty-login', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ token, facultyId: data.facultyId, pin: data.pin })
-          });
-          state.loggedIn = true;
-          state.dashboard = res.dashboard;
-          render();
-        } catch (err) {
-          statusEl.className = 'dt-status is-error';
-          statusEl.textContent = err.message || 'Sign in failed.';
-          btn.disabled = false;
-        }
-      });
-    }
 
     const submitForm = root.querySelector('[data-dt-submit-form]');
     if (submitForm) {
@@ -533,9 +439,7 @@ function initFacultyDoubtPortal() {
           }
         } catch (err) {
           if (err.status === 401) {
-            state.loggedIn = false;
-            state.dashboard = null;
-            render();
+            location.replace('/login.html');
             return;
           }
           statusEl.className = 'dt-status is-error';
@@ -575,14 +479,13 @@ function initFacultyDoubtPortal() {
 
   async function bootstrap() {
     try {
-      const res = await api('faculty-bootstrap', { query: { token } });
-      state.facultyList = res.facultyList || [];
+      const res = await api('faculty-dashboard');
       state.subjects = res.subjects || state.subjects;
-      state.ratePerQuestion = res.ratePerQuestion ?? 25;
-      state.loggedIn = Boolean(res.loggedIn);
-      state.dashboard = res.dashboard || null;
+      state.loggedIn = true;
+      state.dashboard = res.dashboard;
       render();
     } catch (err) {
+      if (err.status === 401 || err.status === 403) { location.replace('/login.html'); return; }
       root.innerHTML = `<div class="dt-shell"><main class="dt-main"><section class="dt-card dt-auth-card"><h2>Access Unavailable</h2><p class="dt-status is-error">${escapeHtml(err.message || 'Could not load faculty doubt tracker.')}</p></section></main></div>`;
     }
   }

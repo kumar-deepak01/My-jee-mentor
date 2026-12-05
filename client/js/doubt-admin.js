@@ -157,32 +157,14 @@ function initAdminDoubtsPortal() {
               ${state.authenticated ? `
                 <button type="button" class="dt-btn-sm" data-dt-refresh>↻ Refresh</button>
                 <a class="dt-btn-sm" href="${escapeHtml(exportCsvUrl())}" download>⬇ Export CSV</a>
-                <button type="button" class="dt-btn-sm is-danger" data-dt-logout>Logout</button>
+                <a class="dt-btn-sm" href="/finance">Back to Finance</a>
               ` : ''}
             </div>
           </div>
         </header>
 
         <main class="dt-main">
-          ${!state.authenticated ? `
-            <section class="dt-card dt-auth-card">
-              <div class="dt-card-head">
-                <div>
-                  <span class="eyebrow">ADMIN LOGIN</span>
-                  <h1>Sign in to Doubt Tracker</h1>
-                  <p class="dt-card-sub">Manage faculty PINs, per-doubt payout rates, solved doubt logs, and CSV exports.</p>
-                </div>
-              </div>
-              <form class="dt-form" data-dt-admin-login>
-                <label class="dt-field">
-                  Admin Password *
-                  <input name="password" type="password" required autocomplete="current-password" maxlength="300" placeholder="Enter admin password">
-                </label>
-                <button class="btn btn-primary" type="submit" data-dt-login-btn>Unlock Admin Dashboard</button>
-                <p class="dt-status ${state.notice.error ? 'is-error' : ''}" data-dt-login-status role="status" aria-live="polite">${escapeHtml(state.notice.text)}</p>
-              </form>
-            </section>
-          ` : `
+          ${state.authenticated ? `
             ${state.notice.text ? `
               <div class="dt-card" style="padding:14px 20px;">
                 <p class="dt-status ${state.notice.error ? 'is-error' : 'is-success'}" style="margin:0;">${escapeHtml(state.notice.text)}</p>
@@ -370,13 +352,13 @@ function initAdminDoubtsPortal() {
               `}
             </section>
 
-            <!-- Faculty & PIN Management -->
+            <!-- Faculty Login Management -->
             <section class="dt-faculty-grid">
               <article class="dt-card">
                 <div class="dt-card-head">
                   <div>
                     <span class="eyebrow">ADD FACULTY</span>
-                    <h2>Create Faculty &amp; PIN</h2>
+                    <h2>Create Faculty Login</h2>
                   </div>
                 </div>
                 <form class="dt-form" data-dt-add-faculty>
@@ -385,8 +367,12 @@ function initAdminDoubtsPortal() {
                     <input name="name" type="text" required minlength="2" maxlength="80" placeholder="e.g. Rajesh Verma">
                   </label>
                   <label class="dt-field">
-                    Personal PIN * (4–32 chars)
-                    <input name="pin" type="password" required minlength="4" maxlength="32" placeholder="Set PIN">
+                    Login ID *
+                    <input name="loginId" type="text" required minlength="3" maxlength="80" autocomplete="off" placeholder="Unique login ID">
+                  </label>
+                  <label class="dt-field">
+                    Password * (8+ characters)
+                    <input name="password" type="password" required minlength="8" maxlength="200" autocomplete="new-password" placeholder="Set password">
                   </label>
                   <button type="submit" class="btn btn-primary" data-dt-add-fac-btn>Add Faculty</button>
                 </form>
@@ -396,8 +382,8 @@ function initAdminDoubtsPortal() {
                 <div class="dt-card-head">
                   <div>
                     <span class="eyebrow">FACULTY DIRECTORY</span>
-                    <h2>Manage Faculty &amp; PINs (${faculty.length})</h2>
-                    <p class="dt-card-sub">PINs are securely hashed; reset a PIN or toggle Active/Inactive access anytime.</p>
+                    <h2>Manage Faculty Logins (${faculty.length})</h2>
+                    <p class="dt-card-sub">Passwords are securely hashed. Reset passwords or toggle account access anytime.</p>
                   </div>
                 </div>
                 ${faculty.length === 0 ? `
@@ -408,6 +394,7 @@ function initAdminDoubtsPortal() {
                       <thead>
                         <tr>
                           <th>Name</th>
+                          <th>Login ID</th>
                           <th>Status</th>
                           <th>Actions</th>
                         </tr>
@@ -416,13 +403,15 @@ function initAdminDoubtsPortal() {
                         ${faculty.map(f => `
                           <tr>
                             <td><strong>${escapeHtml(f.name)}</strong></td>
+                            <td>${escapeHtml(f.loginId || 'Set login ID')}</td>
                             <td><span class="dt-status-chip ${f.active ? 'is-active' : 'is-inactive'}">${f.active ? 'Active' : 'Inactive'}</span></td>
                             <td>
                               <div class="dt-actions-row">
                                 <button type="button" class="dt-btn-sm" data-dt-toggle-fac="${escapeHtml(f.id)}" data-dt-next-active="${f.active ? '0' : '1'}">
                                   ${f.active ? 'Deactivate' : 'Activate'}
                                 </button>
-                                <button type="button" class="dt-btn-sm" data-dt-reset-pin="${escapeHtml(f.id)}" data-dt-fac-name="${escapeHtml(f.name)}">Reset PIN</button>
+                                <button type="button" class="dt-btn-sm" data-dt-reset-password="${escapeHtml(f.id)}" data-dt-fac-name="${escapeHtml(f.name)}">Reset Password</button>
+                                <button type="button" class="dt-btn-sm" data-dt-set-login="${escapeHtml(f.id)}" data-dt-login-id="${escapeHtml(f.loginId || '')}" data-dt-fac-name="${escapeHtml(f.name)}">Set Login ID</button>
                                 <button type="button" class="dt-btn-sm" data-dt-rename-fac="${escapeHtml(f.id)}" data-dt-fac-name="${escapeHtml(f.name)}">Rename</button>
                               </div>
                             </td>
@@ -434,7 +423,7 @@ function initAdminDoubtsPortal() {
                 `}
               </article>
             </section>
-          `}
+          ` : ''}
         </main>
       </div>
 
@@ -463,42 +452,6 @@ function initAdminDoubtsPortal() {
     });
 
     root.querySelector('[data-dt-refresh]')?.addEventListener('click', () => loadData());
-
-    root.querySelector('[data-dt-logout]')?.addEventListener('click', async () => {
-      try {
-        await api('admin-logout', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
-      } catch {}
-      state.authenticated = false;
-      state.data = null;
-      state.notice = { text: 'Logged out.', error: false };
-      render();
-    });
-
-    const loginForm = root.querySelector('[data-dt-admin-login]');
-    if (loginForm) {
-      loginForm.addEventListener('submit', async e => {
-        e.preventDefault();
-        const btn = root.querySelector('[data-dt-login-btn]');
-        const statusEl = root.querySelector('[data-dt-login-status]');
-        btn.disabled = true;
-        statusEl.className = 'dt-status';
-        statusEl.textContent = 'Checking password…';
-        try {
-          await api('admin-login', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ password: loginForm.elements.password.value })
-          });
-          state.authenticated = true;
-          state.notice = { text: '', error: false };
-          await loadData();
-        } catch (err) {
-          statusEl.className = 'dt-status is-error';
-          statusEl.textContent = err.message || 'Sign in failed.';
-          btn.disabled = false;
-        }
-      });
-    }
 
     root.querySelectorAll('[data-dt-preset]').forEach(btn => {
       btn.addEventListener('click', () => {
@@ -586,11 +539,12 @@ function initAdminDoubtsPortal() {
         btn.disabled = true;
         try {
           const name = addFacForm.elements.name.value.trim();
-          const pin = addFacForm.elements.pin.value.trim();
+          const loginId = addFacForm.elements.loginId.value.trim();
+          const password = addFacForm.elements.password.value;
           await api('admin-faculty-create', {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ name, pin })
+            body: JSON.stringify({ name, loginId, password })
           });
           state.notice = { text: `Added faculty member "${name}".`, error: false };
           await loadData();
@@ -622,31 +576,45 @@ function initAdminDoubtsPortal() {
       });
     });
 
-    root.querySelectorAll('[data-dt-reset-pin]').forEach(btn => {
+    root.querySelectorAll('[data-dt-reset-password]').forEach(btn => {
       btn.addEventListener('click', async () => {
-        const nextPin = window.prompt(`Enter new PIN (4–32 chars) for ${btn.dataset.dtFacName}:`);
-        if (nextPin == null) return;
-        const cleanPin = nextPin.trim();
-        if (cleanPin.length < 4 || cleanPin.length > 32) {
-          state.notice = { text: 'PIN must be 4 to 32 characters.', error: true };
+        const password = window.prompt(`Enter a new password (at least 8 characters) for ${btn.dataset.dtFacName}:`);
+        if (password == null) return;
+        if (password.trim().length < 8) {
+          state.notice = { text: 'Password must be at least 8 characters.', error: true };
           render();
           return;
         }
         try {
-          await api('admin-faculty-update', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ id: btn.dataset.dtResetPin, pin: cleanPin })
-          });
-          state.notice = { text: `PIN updated for ${btn.dataset.dtFacName}.`, error: false };
+          await api('admin-faculty-update', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: btn.dataset.dtResetPassword, password }) });
+          state.notice = { text: `Password reset for ${btn.dataset.dtFacName}.`, error: false };
           await loadData();
         } catch (err) {
-          state.notice = { text: err.message || 'Could not update PIN.', error: true };
+          state.notice = { text: err.message || 'Could not reset password.', error: true };
           render();
         }
       });
     });
 
+    root.querySelectorAll('[data-dt-set-login]').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const loginId = window.prompt(`Set login ID for ${btn.dataset.dtFacName}:`, btn.dataset.dtLoginId);
+        if (loginId == null) return;
+        if (loginId.trim().length < 3) {
+          state.notice = { text: 'Login ID must be at least 3 characters.', error: true };
+          render();
+          return;
+        }
+        try {
+          await api('admin-faculty-update', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: btn.dataset.dtSetLogin, loginId: loginId.trim() }) });
+          state.notice = { text: `Login ID updated for ${btn.dataset.dtFacName}.`, error: false };
+          await loadData();
+        } catch (err) {
+          state.notice = { text: err.message || 'Could not update login ID.', error: true };
+          render();
+        }
+      });
+    });
     root.querySelectorAll('[data-dt-rename-fac]').forEach(btn => {
       btn.addEventListener('click', async () => {
         const nextName = window.prompt(`Rename ${btn.dataset.dtFacName}:`, btn.dataset.dtFacName);

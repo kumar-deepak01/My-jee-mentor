@@ -1,6 +1,6 @@
 import {randomUUID} from 'node:crypto';
 import {BlobPreconditionFailedError,get,put} from '@vercel/blob';
-import {hasFacultySession,logFacultyError} from './_faculty-handler.js';
+import {getFacultySessionInfo,logFacultyError} from './_faculty-handler.js';
 
 const STORE='mjm-data/student-reviews.json';
 const ALLOWED_HOSTS=new Set(['youtube.com','www.youtube.com','m.youtube.com','youtu.be','youtube-nocookie.com']);
@@ -8,7 +8,7 @@ class ApiError extends Error{constructor(status,code,message){super(message);thi
 const json=(data,status=200)=>Response.json(data,{status,headers:{'cache-control':'no-store'}});
 const cleanText=(value,max)=>typeof value==='string'?value.trim().replace(/[\u0000-\u001f\u007f]/g,'').slice(0,max):'';
 function requireBlobConfig(){if(!process.env.BLOB_READ_WRITE_TOKEN){console.error('Student review configuration missing: BLOB_READ_WRITE_TOKEN');throw new ApiError(503,'REVIEW_CONFIG_MISSING','Student review storage is not configured.')}}
-function checkOrigin(request){const origin=request.headers.get('origin');if(origin&&new URL(origin).origin!==new URL(request.url).origin)throw new ApiError(403,'ORIGIN_DENIED','Request origin is not allowed.')}
+function checkOrigin(request){const origin=request.headers.get('origin');if(!origin||new URL(origin).origin!==new URL(request.url).origin)throw new ApiError(403,'ORIGIN_DENIED','Request origin is not allowed.')}
 function getVideoId(value){
   if(typeof value!=='string'||value.length>2048)throw new ApiError(400,'INVALID_VIDEO_LINK','Enter a valid YouTube video link.');
   let url;try{url=new URL(value.trim())}catch{throw new ApiError(400,'INVALID_VIDEO_LINK','Enter a valid YouTube video link.')}
@@ -49,10 +49,12 @@ export async function handleStudentReviewRequest(request){
   try{
     const url=new URL(request.url),action=url.searchParams.get('action')||'';
     requireBlobConfig();
-    if(request.method==='GET'){const{reviews}=await readReviews();return json({reviews:reviews.map(publicReview)})}
+    if(request.method==='GET'){const facultySession=await getFacultySessionInfo(request);if(facultySession?.role==='doubts')throw new ApiError(403,'ROLE_FORBIDDEN','This faculty account cannot access resource tools.');const{reviews}=await readReviews();return json({reviews:reviews.map(publicReview)})}
     if(!['POST','PATCH','PUT','DELETE'].includes(request.method))return json({message:'Method not allowed.'},405);
     checkOrigin(request);
-    if(!hasFacultySession(request))throw new ApiError(401,'LOGIN_REQUIRED','Log in to manage student reviews.');
+    const facultySession=await getFacultySessionInfo(request);
+    if(!facultySession)throw new ApiError(401,'LOGIN_REQUIRED','Log in to manage student reviews.');
+    if(facultySession.role!=='resource')throw new ApiError(403,'ROLE_FORBIDDEN','This faculty account cannot access resource tools.');
     const body=await request.json();
     if(action==='add'&&request.method==='POST'){
       const values=validateReview(body),review={id:randomUUID(),...values,createdAt:new Date().toISOString()};

@@ -1,6 +1,7 @@
 import fs from 'node:fs';
-import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
-import { hasFinanceSession, verifyFinancePassword } from './admin-auth.js';
+import { createHmac } from 'node:crypto';
+import { hasFinanceSession } from './admin-auth.js';
+import { getFacultySessionInfo } from './_faculty-handler.js';
 import {
   ALLOWED_VIDEO_MIME_TYPES,
   MAX_VIDEO_BYTES,
@@ -9,37 +10,22 @@ import {
   deleteDoubt,
   extractVideoKey,
   getDoubtsSnapshot,
-  getFacultyById,
   getKolkataYmd,
-  getRateSettings,
   getVideoDownloadTarget,
   isValidBlobVideoKey,
   isValidLocalVideoKey,
-  listActiveFaculty,
   prepareBlobVideoUpload,
   saveLocalVideoBuffer,
   toKolkataYmd,
   updateFaculty,
   updateRatePerQuestion,
-  verifyPin
 } from './doubts-db.js';
 
 export const DOUBT_SUBJECTS = ['Physics', 'Chemistry', 'Mathematics', 'Biology', 'Science', 'Other'];
-export const FACULTY_DOUBT_COOKIE = 'mjm_doubt_faculty';
-export const ADMIN_DOUBT_COOKIE = 'mjm_doubt_admin';
-
-const FACULTY_SESSION_SECONDS = 12 * 60 * 60;
-const ADMIN_SESSION_SECONDS = 4 * 60 * 60;
 const SUBMIT_WINDOW_MS = 15 * 60 * 1000;
 const SUBMIT_MAX_REQUESTS = 20;
-const PIN_LOCK_WINDOW_MS = 15 * 60 * 1000;
-const PIN_MAX_FAILURES = 5;
-const ADMIN_LOGIN_WINDOW_MS = 15 * 60 * 1000;
-const ADMIN_LOGIN_MAX_ATTEMPTS = 10;
 
 const submitRateMap = new Map();
-const pinAttemptMap = new Map();
-const adminLoginAttemptMap = new Map();
 
 export class DoubtsError extends Error {
   constructor(status, code, message) {
@@ -71,7 +57,7 @@ function cleanSingleLine(value, max) {
 
 export function sanitizedDoubtsMessage(error) {
   let msg = String(error?.message || error || 'Unknown error');
-  for (const key of ['DOUBTS_FACULTY_TOKEN', 'DOUBTS_SESSION_SECRET', 'DOUBTS_ADMIN_PASSWORD', 'ADMIN_PASSWORD', 'Finance_PASSWORDS', 'FACULTY_SESSION_SECRET', 'BLOB_READ_WRITE_TOKEN']) {
+  for (const key of ['Finance_PASSWORDS', 'FACULTY_SESSION_SECRET', 'BLOB_READ_WRITE_TOKEN']) {
     const val = process.env[key];
     if (val) msg = msg.split(val).join('[redacted]');
   }
@@ -87,102 +73,13 @@ export function logDoubtsError(label, error) {
   });
 }
 
-function safeDigestEqual(left, right) {
-  const a = createHash('sha256').update(String(left ?? '')).digest();
-  const b = createHash('sha256').update(String(right ?? '')).digest();
-  return timingSafeEqual(a, b) && String(left ?? '').length === String(right ?? '').length;
-}
-
-export function getConfiguredFacultyToken() {
-  const raw = process.env.DOUBTS_FACULTY_TOKEN;
-  const trimmed = typeof raw === 'string' ? raw.trim() : '';
-  if (!/^[A-Za-z0-9_-]{24,}$/.test(trimmed)) return '';
-  return trimmed;
-}
-
-export function verifyFacultyRouteToken(candidate) {
-  const expected = getConfiguredFacultyToken();
-  if (!expected || typeof candidate !== 'string') return false;
-  return safeDigestEqual(candidate.trim(), expected);
-}
-
-function getDoubtsAdminPassword() {
-  for (const name of ['DOUBTS_ADMIN_PASSWORD', 'ADMIN_PASSWORD', 'Finance_PASSWORDS']) {
-    const raw = process.env[name];
-    if (typeof raw === 'string' && raw.trim()) return raw.trim();
-  }
-  return '';
-}
-
-function getDoubtsSessionSecret() {
-  for (const name of ['DOUBTS_SESSION_SECRET', 'FACULTY_SESSION_SECRET', 'DOUBTS_ADMIN_PASSWORD', 'ADMIN_PASSWORD', 'Finance_PASSWORDS']) {
-    const raw = process.env[name];
-    if (typeof raw === 'string' && raw.trim()) return raw.trim();
-  }
-  return '';
-}
-
-function signPayload(payload) {
-  const secret = getDoubtsSessionSecret();
-  if (!secret) return '';
-  return createHmac('sha256', secret).update(payload).digest('base64url');
-}
-
-function makeSignedCookie(name, data, maxAgeSeconds) {
-  const payload = Buffer.from(JSON.stringify({ ...data, exp: Math.floor(Date.now() / 1000) + maxAgeSeconds })).toString('base64url');
-  const sig = signPayload(payload);
-  const isProd = process.env.NODE_ENV === 'production';
-  return `${name}=${encodeURIComponent(`${payload}.${sig}`)}; Path=/; HttpOnly; ${isProd ? 'Secure; ' : ''}SameSite=Lax; Max-Age=${maxAgeSeconds}`;
-}
-
-function clearCookie(name) {
-  const isProd = process.env.NODE_ENV === 'production';
-  return `${name}=; Path=/; HttpOnly; ${isProd ? 'Secure; ' : ''}SameSite=Lax; Max-Age=0`;
-}
-
-function readSignedCookie(request, name, expectedRole) {
-  const secret = getDoubtsSessionSecret();
-  if (!secret) return null;
-  const rawCookie = (request.headers.get('cookie') || '')
-    .split(';')
-    .map(p => p.trim())
-    .find(p => p.startsWith(`${name}=`))
-    ?.slice(name.length + 1);
-  if (!rawCookie) return null;
-  try {
-    const [payload, sig, ...rest] = decodeURIComponent(rawCookie).split('.');
-    if (!payload || !sig || rest.length) return null;
-    const expected = Buffer.from(signPayload(payload));
-    const actual = Buffer.from(sig);
-    if (expected.length !== actual.length || !timingSafeEqual(expected, actual)) return null;
-    const decoded = JSON.parse(Buffer.from(payload, 'base64url').toString());
-    if (!decoded || decoded.role !== expectedRole || Number(decoded.exp) <= Date.now() / 1000) return null;
-    return decoded;
-  } catch {
-    return null;
-  }
-}
-
 export function hasAdminDoubtsSession(request) {
-  if (readSignedCookie(request, ADMIN_DOUBT_COOKIE, 'admin')) return true;
-  if (hasFinanceSession(request)) return true;
-  return false;
-}
-
-export function verifyAdminPasswordForDoubts(candidate) {
-  if (typeof candidate !== 'string') return false;
-  const trimmed = candidate.trim();
-  if (!trimmed) return false;
-  const envPass = getDoubtsAdminPassword();
-  if (envPass) {
-    return safeDigestEqual(trimmed, envPass);
-  }
-  return verifyFinancePassword(trimmed);
+  return hasFinanceSession(request);
 }
 
 function checkOrigin(request) {
   const origin = request.headers.get('origin');
-  if (origin && new URL(origin).origin !== new URL(request.url).origin) {
+  if (!origin || new URL(origin).origin !== new URL(request.url).origin) {
     throw new DoubtsError(403, 'ORIGIN_DENIED', 'This request origin is not allowed.');
   }
 }
@@ -215,8 +112,6 @@ export function checkSlidingRateLimit(map, key, maxRequests, windowMs, now = Dat
 
 export function resetDoubtsRateLimits() {
   submitRateMap.clear();
-  pinAttemptMap.clear();
-  adminLoginAttemptMap.clear();
 }
 
 export function validateHttpsVideoUrl(rawUrl) {
@@ -329,6 +224,7 @@ export function computeAdminDashboardData(snapshot, filters = {}) {
       const item = {
         id: f.id,
         name: f.name,
+        loginId: f.login_id || '',
         active: Boolean(Number(f.active)),
         created_at: f.created_at,
         updated_at: f.updated_at
@@ -429,7 +325,7 @@ async function buildFacultyDashboardPayload(faculty) {
     ratePerQuestion: Number(snapshot.settings?.rate_per_question) || 25,
     todayCount: todayEntries.length,
     todayEarnings: Number(todayEarnings.toFixed(2)),
-    recentDoubts: mine.slice(0, 30).map(d => ({
+    recentDoubts: mine.slice(0, 20).map(d => ({
       ...d,
       ist_date: toKolkataYmd(d.created_at)
     }))
@@ -437,15 +333,11 @@ async function buildFacultyDashboardPayload(faculty) {
 }
 
 async function requireActiveFacultySession(request) {
-  const session = readSignedCookie(request, FACULTY_DOUBT_COOKIE, 'faculty');
-  if (!session?.facultyId) {
-    throw new DoubtsError(401, 'FACULTY_LOGIN_REQUIRED', 'Enter your faculty PIN to continue.');
-  }
-  const fac = await getFacultyById(session.facultyId);
-  if (!fac || Number(fac.active) !== 1) {
-    throw new DoubtsError(401, 'FACULTY_INACTIVE', 'Your faculty profile is inactive. Contact admin.');
-  }
-  return fac;
+  const session = await getFacultySessionInfo(request);
+  if (!session) throw new DoubtsError(401, 'FACULTY_LOGIN_REQUIRED', 'Log in to the faculty portal.');
+  if (session.role !== 'doubts') throw new DoubtsError(403, 'ROLE_FORBIDDEN', 'This faculty account cannot access Doubt Tracker.');
+  if (!session.faculty || Number(session.faculty.active) !== 1) throw new DoubtsError(401, 'FACULTY_INACTIVE', 'Invalid ID or password.');
+  return session.faculty;
 }
 
 export async function handleDoubtsRequest(request) {
@@ -459,7 +351,7 @@ export async function handleDoubtsRequest(request) {
       const isAdmin = hasAdminDoubtsSession(request);
       let faculty = null;
       if (!isAdmin) {
-        faculty = await requireActiveFacultySession(request).catch(() => null);
+        faculty = await requireActiveFacultySession(request);
       }
       if (!isAdmin && !faculty) {
         throw new DoubtsError(401, 'LOGIN_REQUIRED', 'Sign in to view this video.');
@@ -545,36 +437,17 @@ export async function handleDoubtsRequest(request) {
       });
     }
 
-    // -------- Faculty Bootstrap (requires valid unlisted token) --------
-    if (method === 'GET' && action === 'faculty-bootstrap') {
-      const token = url.searchParams.get('token') || '';
-      if (!verifyFacultyRouteToken(token)) {
-        throw new DoubtsError(404, 'NOT_FOUND', 'Page not found.');
-      }
-      const activeFaculty = await listActiveFaculty();
-      const settings = await getRateSettings();
-      const session = readSignedCookie(request, FACULTY_DOUBT_COOKIE, 'faculty');
-      let dashboard = null;
-      if (session?.facultyId) {
-        const fac = await getFacultyById(session.facultyId);
-        if (fac && Number(fac.active) === 1) {
-          dashboard = await buildFacultyDashboardPayload(fac);
-        }
-      }
-      return json({
-        ok: true,
-        facultyList: activeFaculty,
-        subjects: DOUBT_SUBJECTS,
-        maxVideoBytes: MAX_VIDEO_BYTES,
-        ratePerQuestion: Number(settings?.rate_per_question) || 25,
-        loggedIn: Boolean(dashboard),
-        dashboard
-      });
+    if (method === 'GET' && action === 'faculty-dashboard') {
+      const faculty = await requireActiveFacultySession(request);
+      return json({ ok: true, subjects: DOUBT_SUBJECTS, maxVideoBytes: MAX_VIDEO_BYTES, dashboard: await buildFacultyDashboardPayload(faculty) });
     }
 
     // -------- Admin Session & Data --------
     if (method === 'GET' && action === 'admin-session') {
-      return json({ ok: hasAdminDoubtsSession(request) });
+      if (!hasAdminDoubtsSession(request)) {
+        throw new DoubtsError(401, 'LOGIN_REQUIRED', 'Sign in to Finance to view Doubt Tracker.');
+      }
+      return json({ ok: true });
     }
 
     if (method === 'GET' && action === 'admin-data') {
@@ -660,50 +533,7 @@ export async function handleDoubtsRequest(request) {
       throw new DoubtsError(400, 'INVALID_JSON', 'The submitted request is invalid.');
     });
 
-    // -------- Faculty Auth & Submission --------
-    if (method === 'POST' && action === 'faculty-login') {
-      const token = body?.token || '';
-      if (!verifyFacultyRouteToken(token)) {
-        throw new DoubtsError(404, 'NOT_FOUND', 'Page not found.');
-      }
-      const facultyId = cleanSingleLine(body?.facultyId, 80);
-      const pin = typeof body?.pin === 'string' ? body.pin.trim() : '';
-      if (!facultyId || !pin) {
-        throw new DoubtsError(400, 'CREDENTIALS_REQUIRED', 'Select your name and enter your PIN.');
-      }
-
-      const ip = requesterKey(request);
-      const lockKey = `pin:${ip}:${facultyId}`;
-      const existingAttempt = pinAttemptMap.get(lockKey);
-      const now = Date.now();
-      if (existingAttempt && existingAttempt.until > now && existingAttempt.count >= PIN_MAX_FAILURES) {
-        throw new DoubtsError(429, 'PIN_LOCKED', 'Too many wrong PIN attempts. Wait 15 minutes and try again.');
-      }
-
-      const fac = await getFacultyById(facultyId);
-      const valid = Boolean(fac && Number(fac.active) === 1 && verifyPin(pin, fac.pin_hash));
-      if (!valid) {
-        const next = existingAttempt && existingAttempt.until > now
-          ? { count: existingAttempt.count + 1, until: existingAttempt.until }
-          : { count: 1, until: now + PIN_LOCK_WINDOW_MS };
-        pinAttemptMap.set(lockKey, next);
-        pruneMap(pinAttemptMap, now);
-        throw new DoubtsError(401, 'INVALID_PIN', 'Invalid faculty selection or PIN.');
-      }
-
-      pinAttemptMap.delete(lockKey);
-      const dashboard = await buildFacultyDashboardPayload(fac);
-      return json(
-        { ok: true, dashboard },
-        200,
-        { 'set-cookie': makeSignedCookie(FACULTY_DOUBT_COOKIE, { role: 'faculty', facultyId: fac.id }, FACULTY_SESSION_SECONDS) }
-      );
-    }
-
-    if (method === 'POST' && action === 'faculty-logout') {
-      return json({ ok: true }, 200, { 'set-cookie': clearCookie(FACULTY_DOUBT_COOKIE) });
-    }
-
+    // -------- Doubt Faculty Submission --------
     if (method === 'POST' && action === 'prepare-upload') {
       await requireActiveFacultySession(request);
       const ip = requesterKey(request);
@@ -756,33 +586,6 @@ export async function handleDoubtsRequest(request) {
     }
 
     // -------- Admin Auth & Management --------
-    if (method === 'POST' && action === 'admin-login') {
-      const ip = requesterKey(request);
-      const rl = checkSlidingRateLimit(adminLoginAttemptMap, `admin-ip:${ip}`, ADMIN_LOGIN_MAX_ATTEMPTS, ADMIN_LOGIN_WINDOW_MS);
-      if (!rl.allowed) {
-        throw new DoubtsError(429, 'LOGIN_RATE_LIMIT', 'Too many login attempts. Wait 15 minutes and try again.');
-      }
-      if (!getDoubtsAdminPassword() && !verifyAdminPasswordForDoubts(body?.password)) {
-        // Distinguish unconfigured password from wrong password only when neither env nor DB hash exists
-        if (!process.env.ADMIN_PASSWORD && !process.env.Finance_PASSWORDS && !process.env.DOUBTS_ADMIN_PASSWORD) {
-          throw new DoubtsError(503, 'ADMIN_CONFIG_MISSING', 'Configure ADMIN_PASSWORD on the server.');
-        }
-      }
-      if (!verifyAdminPasswordForDoubts(body?.password)) {
-        throw new DoubtsError(401, 'LOGIN_FAILED', 'Password does not match.');
-      }
-      adminLoginAttemptMap.delete(`admin-ip:${ip}`);
-      return json(
-        { ok: true },
-        200,
-        { 'set-cookie': makeSignedCookie(ADMIN_DOUBT_COOKIE, { role: 'admin' }, ADMIN_SESSION_SECONDS) }
-      );
-    }
-
-    if (method === 'POST' && action === 'admin-logout') {
-      return json({ ok: true }, 200, { 'set-cookie': clearCookie(ADMIN_DOUBT_COOKIE) });
-    }
-
     if (!hasAdminDoubtsSession(request)) {
       throw new DoubtsError(401, 'LOGIN_REQUIRED', 'Please sign in as admin.');
     }
@@ -798,14 +601,18 @@ export async function handleDoubtsRequest(request) {
 
     if (method === 'POST' && action === 'admin-faculty-create') {
       const name = cleanSingleLine(body?.name, 80);
-      const pin = typeof body?.pin === 'string' ? body.pin.trim() : '';
+      const loginId = cleanSingleLine(body?.loginId, 80);
+      const password = typeof body?.password === 'string' ? body.password : '';
       if (name.length < 2) {
         throw new DoubtsError(400, 'INVALID_NAME', 'Faculty name must be at least 2 characters.');
       }
-      if (pin.length < 4 || pin.length > 32) {
-        throw new DoubtsError(400, 'INVALID_PIN', 'PIN must be 4 to 32 characters.');
+      if (!/^[A-Za-z0-9._-]{3,80}$/.test(loginId) || password.trim().length < 8 || password.length > 200) {
+        throw new DoubtsError(400, 'INVALID_CREDENTIALS', 'Enter a login ID and a password of at least 8 characters.');
       }
-      const created = await createFaculty({ name, pin });
+      if (String(process.env.FACULTY_ID || '').trim().toLowerCase() === loginId.toLowerCase()) {
+        throw new DoubtsError(409, 'DUPLICATE_LOGIN_ID', 'A login ID is already in use.');
+      }
+      const created = await createFaculty({ name, loginId, password });
       return json({ ok: true, faculty: created }, 201);
     }
 
@@ -818,12 +625,19 @@ export async function handleDoubtsRequest(request) {
         if (name.length < 2) throw new DoubtsError(400, 'INVALID_NAME', 'Faculty name must be at least 2 characters.');
         payload.name = name;
       }
-      if (body?.pin !== undefined && String(body.pin).trim() !== '') {
-        const pin = String(body.pin).trim();
-        if (pin.length < 4 || pin.length > 32) {
-          throw new DoubtsError(400, 'INVALID_PIN', 'PIN must be 4 to 32 characters.');
+      if (body?.loginId !== undefined) {
+        const loginId = cleanSingleLine(body.loginId, 80);
+        if (!/^[A-Za-z0-9._-]{3,80}$/.test(loginId)) throw new DoubtsError(400, 'INVALID_LOGIN_ID', 'Login ID must be 3 to 80 letters, numbers, dots, dashes or underscores.');
+        if (String(process.env.FACULTY_ID || '').trim().toLowerCase() === loginId.toLowerCase()) {
+          throw new DoubtsError(409, 'DUPLICATE_LOGIN_ID', 'A login ID is already in use.');
         }
-        payload.pin = pin;
+        payload.loginId = loginId;
+      }
+      if (body?.password !== undefined && String(body.password) !== '') {
+        if (typeof body.password !== 'string' || body.password.trim().length < 8 || body.password.length > 200) {
+          throw new DoubtsError(400, 'INVALID_PASSWORD', 'Password must be at least 8 characters.');
+        }
+        payload.password = body.password;
       }
       if (body?.active !== undefined) {
         payload.active = Boolean(body.active);

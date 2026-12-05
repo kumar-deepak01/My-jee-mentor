@@ -1,4 +1,5 @@
-import { verifyFacultyRouteToken } from './_doubts-handler.js';
+import { hasFinanceSession } from './admin-auth.js';
+import { getFacultySessionInfo } from './_faculty-handler.js';
 
 const escapeAttr = value =>
   String(value ?? '').replace(/[&<>"']/g, char => ({
@@ -34,23 +35,12 @@ function baseHtmlShell({ title, description, scriptSrc, dataAttrs = '' }) {
 </html>`;
 }
 
-export function extractTokenFromSlug(slug) {
-  if (typeof slug !== 'string') return '';
-  const clean = slug.trim().replace(/\/+$/, '');
-  if (!clean.startsWith('doubts-')) return '';
-  return clean.slice('doubts-'.length);
-}
-
-export function renderFacultyDoubtsResponse(slugOrToken) {
-  const token = slugOrToken.startsWith('doubts-') ? extractTokenFromSlug(slugOrToken) : String(slugOrToken || '').trim();
-  if (!verifyFacultyRouteToken(token)) {
-    return new Response('<!doctype html><html><head><meta name="robots" content="noindex, nofollow"><title>404 Not Found</title></head><body><h1>404 - Page Not Found</h1></body></html>', {
-      status: 404,
-      headers: {
-        'content-type': 'text/html; charset=utf-8',
-        'cache-control': 'no-store',
-        'x-robots-tag': 'noindex, nofollow'
-      }
+export async function renderFacultyDoubtsResponse(request) {
+  const session = await getFacultySessionInfo(request);
+  if (!session || session.role !== 'doubts') {
+    return new Response(null, {
+      status: 302,
+      headers: { location: '/login.html', 'cache-control': 'no-store', 'x-robots-tag': 'noindex, nofollow' }
     });
   }
 
@@ -58,7 +48,7 @@ export function renderFacultyDoubtsResponse(slugOrToken) {
     title: 'Faculty Doubt Tracker | My JEE Mentor',
     description: 'Private faculty doubt submission portal.',
     scriptSrc: '/js/doubt-faculty.js',
-    dataAttrs: `data-faculty-token="${escapeAttr(token)}"`
+    dataAttrs: ''
   });
 
   return new Response(html, {
@@ -71,7 +61,21 @@ export function renderFacultyDoubtsResponse(slugOrToken) {
   });
 }
 
-export function renderAdminDoubtsResponse() {
+export function renderLegacyFacultyDoubtsRedirect() {
+  return new Response(null, { status: 302, headers: { location: '/login.html', 'cache-control': 'no-store', 'x-robots-tag': 'noindex, nofollow' } });
+}
+
+export function renderAdminDoubtsResponse(request) {
+  if (!hasFinanceSession(request)) {
+    return new Response(null, {
+      status: 302,
+      headers: {
+        location: '/finance',
+        'cache-control': 'no-store',
+        'x-robots-tag': 'noindex, nofollow'
+      }
+    });
+  }
   const html = baseHtmlShell({
     title: 'Doubt Tracker Admin | My JEE Mentor',
     description: 'Private admin and finance dashboard for solved doubts.',

@@ -8,12 +8,19 @@ const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mjm-doubts-test-'));
 process.env.DOUBTS_DB_PATH = path.join(tempDir, 'doubts-test.sqlite');
 process.env.DOUBTS_VIDEO_DIR = path.join(tempDir, 'videos');
 process.env.DOUBTS_FORCE_SQLITE = '1';
-process.env.DOUBTS_FACULTY_TOKEN = 'test_unlisted_token_24plus_chars_99';
-process.env.DOUBTS_SESSION_SECRET = 'test_doubts_session_secret_at_least_32_chars';
-process.env.ADMIN_PASSWORD = 'super-secret-admin-pass';
+process.env.Finance_PASSWORDS = 'test-finance-password';
+process.env.FACULTY_ID = 'resource-faculty';
+process.env.FACULTY_PASSWORD = 'resource-password';
+process.env.FACULTY_SESSION_SECRET = 'test_faculty_session_secret_at_least_32_chars';
+process.env.BLOB_READ_WRITE_TOKEN = 'test_blob_token';
 
 const { handleDoubtsRequest, buildDoubtsCsv, formatCsvCell, resetDoubtsRateLimits } = await import('../server/_doubts-handler.js');
-const { renderFacultyDoubtsResponse, renderAdminDoubtsResponse } = await import('../server/doubts-pages.js');
+const { handleFacultyRequest } = await import('../server/_faculty-handler.js');
+const { renderFacultyDoubtsResponse, renderAdminDoubtsResponse, renderLegacyFacultyDoubtsRedirect } = await import('../server/doubts-pages.js');
+const { createFaculty } = await import('../server/doubts-db.js');
+const { makeFinanceSessionCookie } = await import('../server/admin-auth.js');
+const financeCookieHeader = makeFinanceSessionCookie();
+const financeCookie = financeCookieHeader.split(';')[0];
 
 function extractCookie(response, cookieName) {
   const raw = response.headers.get('set-cookie') || '';
@@ -40,26 +47,40 @@ function makeReq(pathAndQuery, { method = 'GET', cookie = '', body = undefined, 
   return new Request(`https://myjeementor.com${pathAndQuery}`, init);
 }
 
+async function loginFaculty(loginId, password, ip = '203.0.113.11') {
+  return handleFacultyRequest(makeReq('/api/faculty?action=login', {
+    method: 'POST', headers: { 'x-forwarded-for': ip }, body: { id: loginId, password }
+  }));
+}
+
 test.after(() => {
   fs.rmSync(tempDir, { recursive: true, force: true });
 });
 
-test('Faculty unlisted page and Admin page enforce noindex headers, meta tags, and token verification', async () => {
-  const badRes = renderFacultyDoubtsResponse('doubts-short');
-  assert.equal(badRes.status, 404);
-  assert.equal(badRes.headers.get('x-robots-tag'), 'noindex, nofollow');
+test('Faculty Doubt page requires a doubts session and carries private page headers', async () => {
+  const denied = await renderFacultyDoubtsResponse(makeReq('/faculty/doubts'));
+  assert.equal(denied.status, 302);
+  assert.equal(denied.headers.get('location'), '/login.html');
+  const legacy = renderLegacyFacultyDoubtsRedirect();
+  assert.equal(legacy.status, 302);
+  assert.equal(legacy.headers.get('location'), '/login.html');
 
-  const wrongRes = renderFacultyDoubtsResponse('doubts-wrong_token_with_enough_length_123456');
-  assert.equal(wrongRes.status, 404);
-
-  const okRes = renderFacultyDoubtsResponse(`doubts-${process.env.DOUBTS_FACULTY_TOKEN}`);
+  await createFaculty({ name: 'Page Faculty', loginId: 'page.faculty', password: 'page-password-8' });
+  const login = await loginFaculty('PAGE.FACULTY', 'page-password-8');
+  assert.equal(login.status, 200);
+  const okRes = await renderFacultyDoubtsResponse(makeReq('/faculty/doubts', { cookie: extractCookie(login, 'mjm_faculty_session') }));
   assert.equal(okRes.status, 200);
   assert.equal(okRes.headers.get('x-robots-tag'), 'noindex, nofollow');
+  assert.equal(okRes.headers.get('cache-control'), 'no-store');
   const facultyHtml = await okRes.text();
   assert.ok(facultyHtml.includes('<meta name="robots" content="noindex, nofollow">'));
   assert.ok(facultyHtml.includes('/js/doubt-faculty.js'));
+  assert.ok(!facultyHtml.includes('data-dt-login-form'));
 
-  const adminRes = renderAdminDoubtsResponse();
+  const deniedAdminRes = renderAdminDoubtsResponse(makeReq('/admin/doubts'));
+  assert.equal(deniedAdminRes.status, 302);
+  assert.equal(deniedAdminRes.headers.get('location'), '/finance');
+  const adminRes = renderAdminDoubtsResponse(makeReq('/admin/doubts', { cookie: financeCookie }));
   assert.equal(adminRes.status, 200);
   assert.equal(adminRes.headers.get('x-robots-tag'), 'noindex, nofollow');
   const adminHtml = await adminRes.text();
@@ -67,30 +88,30 @@ test('Faculty unlisted page and Admin page enforce noindex headers, meta tags, a
   assert.ok(adminHtml.includes('/js/doubt-admin.js'));
 });
 
-test('End-to-end Doubt Tracker flow: admin faculty management, PIN auth, rate snapshot, video upload limits, delete, and CSV formula protection', async () => {
+test('End-to-end Doubt Tracker flow: admin faculty management, shared login, rate snapshot, video upload limits, delete, and CSV formula protection', async () => {
   resetDoubtsRateLimits();
 
   // 1. Unauthenticated admin request blocked
   const unauthRes = await handleDoubtsRequest(makeReq('/api/doubts?action=admin-data'));
   assert.equal(unauthRes.status, 401);
+  const unauthSessionRes = await handleDoubtsRequest(makeReq('/api/doubts?action=admin-session'));
+  assert.equal(unauthSessionRes.status, 401);
+  const legacyLoginRes = await handleDoubtsRequest(makeReq('/api/doubts?action=admin-login', { method: 'POST', body: { password: 'test-finance-password' } }));
+  assert.equal(legacyLoginRes.status, 401);
 
-  // 2. Admin login
-  const adminLoginRes = await handleDoubtsRequest(
-    makeReq('/api/doubts?action=admin-login', {
-      method: 'POST',
-      body: { password: process.env.ADMIN_PASSWORD }
-    })
-  );
-  assert.equal(adminLoginRes.status, 200);
-  const adminCookie = extractCookie(adminLoginRes, 'mjm_doubt_admin');
-  assert.ok(adminCookie);
+  // 2. Existing Finance session authorizes doubt admin endpoints.
+  const authorizedSessionRes = await handleDoubtsRequest(makeReq('/api/doubts?action=admin-session', { cookie: financeCookie }));
+  assert.equal(authorizedSessionRes.status, 200);
+  assert.match(financeCookieHeader, /Path=\//);
+  assert.match(financeCookieHeader, /SameSite=Lax/);
+  const adminCookie = financeCookie;
 
-  // 3. Create two faculty members with PINs
+  // 3. Create two faculty login accounts
   const fac1Res = await handleDoubtsRequest(
     makeReq('/api/doubts?action=admin-faculty-create', {
       method: 'POST',
       cookie: adminCookie,
-      body: { name: 'Anil Sharma', pin: '4321' }
+      body: { name: 'Anil Sharma', loginId: 'anil.sharma', password: 'anil-password-1' }
     })
   );
   assert.equal(fac1Res.status, 201);
@@ -101,37 +122,38 @@ test('End-to-end Doubt Tracker flow: admin faculty management, PIN auth, rate sn
     makeReq('/api/doubts?action=admin-faculty-create', {
       method: 'POST',
       cookie: adminCookie,
-      body: { name: 'Priya Nair', pin: '9876' }
+      body: { name: 'Priya Nair', loginId: 'priya.nair', password: 'priya-password-1' }
     })
   );
   assert.equal(fac2Res.status, 201);
   const fac2 = (await fac2Res.json()).faculty;
+
+  const duplicateDoubtLoginId = await handleDoubtsRequest(makeReq('/api/doubts?action=admin-faculty-create', {
+    method: 'POST', cookie: adminCookie, body: { name: 'Duplicate Login', loginId: 'ANIL.SHARMA', password: 'duplicate-password-8' }
+  }));
+  assert.equal(duplicateDoubtLoginId.status, 409);
+  const duplicateResourceLoginId = await handleDoubtsRequest(makeReq('/api/doubts?action=admin-faculty-create', {
+    method: 'POST', cookie: adminCookie, body: { name: 'Resource Collision', loginId: 'RESOURCE-FACULTY', password: 'duplicate-password-8' }
+  }));
+  assert.equal(duplicateResourceLoginId.status, 409);
 
   // Admin data must never leak pin_hash
   const adminDataInitial = await (
     await handleDoubtsRequest(makeReq('/api/doubts?action=admin-data', { cookie: adminCookie }))
   ).json();
   assert.equal(adminDataInitial.settings.rate_per_question, 25);
-  assert.equal(adminDataInitial.faculty.length, 2);
+  assert.equal(adminDataInitial.faculty.length, 3);
   assert.equal(adminDataInitial.faculty[0].pin_hash, undefined);
 
-  // 4. Faculty login rejects wrong PIN and succeeds with valid PIN
-  const badPinRes = await handleDoubtsRequest(
-    makeReq('/api/doubts?action=faculty-login', {
-      method: 'POST',
-      body: { token: process.env.DOUBTS_FACULTY_TOKEN, facultyId: fac1.id, pin: '0000' }
-    })
-  );
+  // 4. The shared faculty login rejects wrong passwords and issues a doubts-role session.
+  const badPinRes = await loginFaculty('anil.sharma', 'incorrect-pass-1', '203.0.113.12');
   assert.equal(badPinRes.status, 401);
+  assert.equal((await badPinRes.json()).message, 'Invalid ID or password.');
 
-  const facLoginRes = await handleDoubtsRequest(
-    makeReq('/api/doubts?action=faculty-login', {
-      method: 'POST',
-      body: { token: process.env.DOUBTS_FACULTY_TOKEN, facultyId: fac1.id, pin: '4321' }
-    })
-  );
+  const facLoginRes = await loginFaculty('ANIL.SHARMA', 'anil-password-1');
   assert.equal(facLoginRes.status, 200);
-  const facCookie = extractCookie(facLoginRes, 'mjm_doubt_faculty');
+  assert.equal((await facLoginRes.clone().json()).role, 'doubts');
+  const facCookie = extractCookie(facLoginRes, 'mjm_faculty_session');
   assert.ok(facCookie);
 
   // 5. Submission validation: reject http:// and javascript: URLs, accept https://
@@ -224,13 +246,8 @@ test('End-to-end Doubt Tracker flow: admin faculty management, PIN auth, rate sn
   assert.equal(secondPayload.dashboard.todayEarnings, 65);
 
   // Admin can stream the uploaded video; another faculty member cannot
-  const fac2LoginRes = await handleDoubtsRequest(
-    makeReq('/api/doubts?action=faculty-login', {
-      method: 'POST',
-      body: { token: process.env.DOUBTS_FACULTY_TOKEN, facultyId: fac2.id, pin: '9876' }
-    })
-  );
-  const fac2Cookie = extractCookie(fac2LoginRes, 'mjm_doubt_faculty');
+  const fac2LoginRes = await loginFaculty('priya.nair', 'priya-password-1');
+  const fac2Cookie = extractCookie(fac2LoginRes, 'mjm_faculty_session');
   const otherFacVideoRes = await handleDoubtsRequest(
     makeReq(`/api/doubts?action=video&id=${encodeURIComponent(secondPayload.doubt.id)}`, { cookie: fac2Cookie })
   );
@@ -306,28 +323,17 @@ test('Faculty submit endpoint enforces rate limiting and CSV neutralizes = + - @
   assert.ok(csv.includes(`"'+danger"`));
 
   // Verify submit rate limit trips on 21st request in 15-minute window
-  const adminLoginRes = await handleDoubtsRequest(
-    makeReq('/api/doubts?action=admin-login', {
-      method: 'POST',
-      body: { password: process.env.ADMIN_PASSWORD }
-    })
-  );
-  const adminCookie = extractCookie(adminLoginRes, 'mjm_doubt_admin');
+  const adminCookie = financeCookie;
   const facRes = await handleDoubtsRequest(
     makeReq('/api/doubts?action=admin-faculty-create', {
       method: 'POST',
       cookie: adminCookie,
-      body: { name: 'Rate Limit Tester', pin: '1234' }
+      body: { name: 'Rate Limit Tester', loginId: 'rate.tester', password: 'rate-password-1' }
     })
   );
   const fac = (await facRes.json()).faculty;
-  const facLoginRes = await handleDoubtsRequest(
-    makeReq('/api/doubts?action=faculty-login', {
-      method: 'POST',
-      body: { token: process.env.DOUBTS_FACULTY_TOKEN, facultyId: fac.id, pin: '1234' }
-    })
-  );
-  const facCookie = extractCookie(facLoginRes, 'mjm_doubt_faculty');
+  const facLoginRes = await loginFaculty('rate.tester', 'rate-password-1');
+  const facCookie = extractCookie(facLoginRes, 'mjm_faculty_session');
 
   for (let i = 0; i < 20; i++) {
     const r = await handleDoubtsRequest(

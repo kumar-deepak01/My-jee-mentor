@@ -1,11 +1,11 @@
-﻿import {createHash,createHmac,randomUUID,timingSafeEqual} from 'node:crypto';
+import {createHash,createHmac,randomUUID,timingSafeEqual} from 'node:crypto';
 import {BlobPreconditionFailedError,get,put} from '@vercel/blob';
+import { findDoubtFacultyByLoginId, isFacultySessionRevoked, revokeFacultySession, updateFacultyLoginAttempts, verifyPin } from './doubts-db.js';
 
 const COOKIE='mjm_faculty_session';
-const SESSION_SECONDS=7*24*60*60;
+const SESSION_SECONDS=8*60*60;
 const RESOURCE_PATH='mjm-data/faculty-resources.json';
 const JOB_PATH='mjm-data/career-jobs.json';
-const LOGIN_LOCK_PATH='mjm-data/faculty-login-locks.json';
 const TYPES=new Set(['PDF','PPT','Image','Doc']);
 
 class ApiError extends Error{constructor(status,code,message){super(message);this.status=status;this.code=code}}
@@ -13,7 +13,7 @@ const json=(value,status=200,headers={})=>Response.json(value,{status,headers:{'
 
 function requireConfig(names){const missing=names.filter(name=>!process.env[name]||(name==='FACULTY_SESSION_SECRET'&&process.env[name].length<32));for(const name of missing)console.error(`Faculty configuration missing: ${name}`);if(missing.length)throw new ApiError(503,'FACULTY_CONFIG_MISSING','Faculty service is not configured yet.')}
 function blobConfig(){requireConfig(['BLOB_READ_WRITE_TOKEN'])}
-function facultyConfig(){requireConfig(['FACULTY_ID','FACULTY_PASSWORD','FACULTY_SESSION_SECRET','BLOB_READ_WRITE_TOKEN'])}
+function facultyConfig(){requireConfig(['FACULTY_SESSION_SECRET','BLOB_READ_WRITE_TOKEN'])}
 function sanitizedErrorMessage(error){let message=String(error?.message||error||'Unknown error');for(const name of ['BLOB_READ_WRITE_TOKEN','FACULTY_ID','FACULTY_PASSWORD','FACULTY_SESSION_SECRET']){const secret=process.env[name];if(secret)message=message.split(secret).join('[redacted]')}return message.slice(0,1000)}
 export function logFacultyError(label,error){console.error(label,{name:String(error?.name||'Error'),message:sanitizedErrorMessage(error),...(error?.code?{code:String(error.code)}:{}),...(error?.status?{status:Number(error.status)}:{})})}
 function safeEqual(left,right){
@@ -22,9 +22,9 @@ function safeEqual(left,right){
 }
 function encode(value){return Buffer.from(value).toString('base64url')}
 function sign(payload){return createHmac('sha256',process.env.FACULTY_SESSION_SECRET).update(payload).digest('base64url')}
-function makeSession(){const payload=encode(JSON.stringify({exp:Math.floor(Date.now()/1000)+SESSION_SECONDS}));return `${payload}.${sign(payload)}`}
+function makeSession(role='resource',facultyId='',sessionVersion=0,loginId=''){const payload=encode(JSON.stringify({sid:randomUUID(),role,facultyId,sessionVersion,loginId,exp:Math.floor(Date.now()/1000)+SESSION_SECONDS}));return `${payload}.${sign(payload)}`}
 function cookie(token,age=SESSION_SECONDS){return `${COOKIE}=${encodeURIComponent(token)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${age}`}
-function readSession(request){
+function readSessionToken(request){
   if(!process.env.FACULTY_SESSION_SECRET)return false;
   const cookieValue=(request.headers.get('cookie')||'').split(';').map(part=>part.trim()).find(part=>part.startsWith(`${COOKIE}=`))?.slice(COOKIE.length+1);
   if(!cookieValue)return false;
@@ -32,32 +32,15 @@ function readSession(request){
   const [payload,signature,...extra]=token.split('.');if(!payload||!signature||extra.length)return false;
   const expected=Buffer.from(sign(payload)),received=Buffer.from(signature);
   if(expected.length!==received.length||!timingSafeEqual(expected,received))return false;
-  try{return JSON.parse(Buffer.from(payload,'base64url').toString()).exp>Date.now()/1000}catch{return false}
+  try{const data=JSON.parse(Buffer.from(payload,'base64url').toString());return data.exp>Date.now()/1000?{...data,role:data.role||'resource'}:false}catch{return false}
 }
-function requireSession(request){if(!readSession(request))throw new ApiError(401,'LOGIN_REQUIRED','Log in to manage resources.')}
-export function hasFacultySession(request){return readSession(request)}
-function enforceOrigin(request){const origin=request.headers.get('origin');if(origin&&new URL(origin).origin!==new URL(request.url).origin)throw new ApiError(403,'ORIGIN_DENIED','Request origin is not allowed.')}
+async function getFacultySession(request){const session=readSessionToken(request);if(!session||(session.sid&&await isFacultySessionRevoked(session.sid)))return null;if(session.role==='doubts'){const faculty=await findDoubtFacultyByLoginId(session.loginId);if(!faculty||Number(faculty.active)!==1||Number(faculty.session_version||0)!==Number(session.sessionVersion||0))return null;return{...session,faculty}}if(session.role==='resource')return session;return null}
+async function requireSession(request,role='resource'){const session=await getFacultySession(request);if(!session)throw new ApiError(401,'LOGIN_REQUIRED','Log in to manage resources.');if(session.role!==role)throw new ApiError(403,'ROLE_FORBIDDEN','This faculty account cannot access this portal.');return session}
+export async function getFacultySessionInfo(request){return getFacultySession(request)}
+export async function hasFacultySession(request){return Boolean(await getFacultySession(request))}
+function enforceOrigin(request){const origin=request.headers.get('origin');if(!origin||new URL(origin).origin!==new URL(request.url).origin)throw new ApiError(403,'ORIGIN_DENIED','Request origin is not allowed.')}
 function requesterIp(request){return(request.headers.get('x-forwarded-for')||request.headers.get('x-real-ip')||'unknown').split(',')[0].trim().slice(0,100)}
 function lockKey(ip,id){return createHmac('sha256',process.env.FACULTY_SESSION_SECRET).update(`${ip}\0${id}`).digest('hex')}
-async function updateLoginAttempt(key,valid){
-  for(let attempt=0;attempt<5;attempt++){
-    const stored=await get(LOGIN_LOCK_PATH,{access:'private',token:process.env.BLOB_READ_WRITE_TOKEN,useCache:false});let locks={},etag=null;
-    if(stored){if(stored.statusCode!==200||!stored.stream)throw new ApiError(503,'LOGIN_LOCK_READ_FAILED','Could not verify the login attempt limit.');try{locks=JSON.parse(await new Response(stored.stream).text())}catch{throw new ApiError(503,'LOGIN_LOCK_DATA_INVALID','Login protection data is invalid.')}if(!locks||Array.isArray(locks)||typeof locks!=='object')throw new ApiError(503,'LOGIN_LOCK_DATA_INVALID','Login protection data is invalid.');etag=stored.blob.etag}
-    const now=Date.now();for(const[entryKey,entry]of Object.entries(locks))if(!entry||entry.expiresAt<now)delete locks[entryKey];
-    const current=locks[key];if(current?.lockedUntil>now)return{locked:true};
-    if(valid){delete locks[key];if(!current)return{locked:false};}
-    else{
-      const entry=current&&current.windowUntil>now?current:{count:0,windowUntil:now+15*60*1000,lockedUntil:0,expiresAt:now+15*60*1000};
-      entry.count++;entry.expiresAt=entry.count>=5?now+15*60*1000:entry.windowUntil;
-      if(entry.count>=5)entry.lockedUntil=entry.expiresAt;
-      locks[key]=entry;
-    }
-    if(Object.keys(locks).length>5000)for(const oldKey of Object.keys(locks).slice(0,Object.keys(locks).length-5000))delete locks[oldKey];
-    try{await put(LOGIN_LOCK_PATH,JSON.stringify(locks),{access:'private',token:process.env.BLOB_READ_WRITE_TOKEN,contentType:'application/json; charset=utf-8',cacheControlMaxAge:60,allowOverwrite:Boolean(etag),...(etag?{ifMatch:etag}:{})});return{locked:false,blocked:Boolean(!valid&&locks[key]?.lockedUntil>now)}}
-    catch(error){const collision=!etag&&/already.?exists|precondition/i.test(String(error?.name||error?.message));if((error instanceof BlobPreconditionFailedError||collision)&&attempt<4)continue;throw error}
-  }
-  throw new ApiError(409,'LOGIN_LOCK_CONFLICT','Could not safely update the login attempt limit. Try again.');
-}
 function validateDriveLink(value){
   if(typeof value!=='string'||value.length>2048)throw new ApiError(400,'INVALID_LINK','Enter a valid Google Drive link.');
   let parsed;try{parsed=new URL(value.trim())}catch{throw new ApiError(400,'INVALID_LINK','Enter a valid Google Drive link.')}
@@ -108,24 +91,42 @@ async function mutateJobs(mutator){for(let attempt=0;attempt<5;attempt++){const{
 export async function handleFacultyRequest(request){
   try{
     const url=new URL(request.url),action=url.searchParams.get('action')||'';
-    if(request.method==='GET'&&action==='resources'){blobConfig();const{items}=await readResources();return json({ok:true,resources:items.map(publicResource)});}
-    if(request.method==='GET'&&action==='jobs'){blobConfig();const{items}=await readJobs();return json({ok:true,jobs:items.filter(job=>job.lastDate>=new Date().toISOString().slice(0,10)).sort((a,b)=>a.lastDate.localeCompare(b.lastDate))});}
-    if(request.method==='GET'&&action==='job-list'){requireSession(request);blobConfig();const{items}=await readJobs();return json({ok:true,jobs:items});}
-    if(request.method==='GET'&&action==='me')return json({ok:readSession(request)});
+    if(request.method==='GET'&&['resources','jobs'].includes(action)){const current=await getFacultySession(request);if(current?.role==='doubts')throw new ApiError(403,'ROLE_FORBIDDEN','This faculty account cannot access resource tools.');blobConfig();if(action==='resources'){const{items}=await readResources();return json({ok:true,resources:items.map(publicResource)});}const{items}=await readJobs();return json({ok:true,jobs:items.filter(job=>job.lastDate>=new Date().toISOString().slice(0,10)).sort((a,b)=>a.lastDate.localeCompare(b.lastDate))});}
+    if(request.method==='GET'&&action==='job-list'){await requireSession(request,'resource');blobConfig();const{items}=await readJobs();return json({ok:true,jobs:items});}
+    if(request.method==='GET'&&action==='me'){
+      const session=await getFacultySession(request);
+      return json(session?{ok:true,role:session.role,redirect:session.role==='doubts'?'/faculty/doubts':'/login.html'}:{ok:false});
+    }
     if(!['POST','PUT','PATCH','DELETE'].includes(request.method))return json({ok:false,code:'METHOD_NOT_ALLOWED',message:'Method not allowed.'},405);
     enforceOrigin(request);
-    if(action==='logout'&&request.method==='POST')return json({ok:true},200,{'set-cookie':cookie('',0)});
+    if(action==='logout'&&request.method==='POST'){
+      const session=readSessionToken(request);
+      if(session?.sid)await revokeFacultySession(session.sid,session.exp*1000);
+      return json({ok:true},200,{'set-cookie':cookie('',0)});
+    }
     facultyConfig();
     if(action==='login'&&request.method==='POST'){
-      const body=await request.json(),id=typeof body?.id==='string'?body.id.slice(0,200):'',password=typeof body?.password==='string'?body.password.slice(0,500):'';
-      const key=lockKey(requesterIp(request),id);
-      const idOk=safeEqual(id,process.env.FACULTY_ID),passwordOk=safeEqual(password,process.env.FACULTY_PASSWORD),valid=idOk&&passwordOk;
-      const throttle=await updateLoginAttempt(key,valid);
-      if(throttle.locked||throttle.blocked)throw new ApiError(429,'LOGIN_LOCKED','Five incorrect attempts. Try again in 15 minutes.');
-      if(!valid)throw new ApiError(401,'INVALID_CREDENTIALS','ID or password is incorrect.');
-      return json({ok:true},200,{'set-cookie':cookie(makeSession())});
+      const body=await request.json(),id=typeof body?.id==='string'?body.id.trim().slice(0,200):'',password=typeof body?.password==='string'?body.password.slice(0,500):'';
+      const account=await findDoubtFacultyByLoginId(id);
+      const dummyHash='4b19'.repeat(8)+':'+('00'.repeat(64));
+      const doubtPasswordOk=verifyPin(password||'invalid-dummy-input',account?.password_hash||dummyHash);
+      const resourceConfigured=Boolean(process.env.FACULTY_ID&&process.env.FACULTY_PASSWORD);
+      const resourceIdOk=resourceConfigured&&Boolean(id)&&safeEqual(id.toLocaleLowerCase('en-US'),String(process.env.FACULTY_ID).trim().toLocaleLowerCase('en-US'));
+      const resourcePasswordOk=resourceConfigured&&Boolean(password)&&safeEqual(password,process.env.FACULTY_PASSWORD);
+      const isDoubts=Boolean(account&&Number(account.active)===1&&doubtPasswordOk);
+      const isResource=resourceIdOk&&resourcePasswordOk;
+      const valid=isDoubts||isResource;
+      const normalizedId=id.toLocaleLowerCase('en-US');
+      const ip=requesterIp(request);
+      const attemptKeys=[lockKey('login-id',normalizedId),lockKey('login-ip',ip)];
+      const throttle=await updateFacultyLoginAttempts(attemptKeys,{success:valid});
+      if(throttle.locked||throttle.blocked)throw new ApiError(429,'LOGIN_LOCKED','Invalid ID or password.');
+      if(!valid)throw new ApiError(401,'INVALID_CREDENTIALS','Invalid ID or password.');
+      const role=isDoubts?'doubts':'resource';
+      const session=makeSession(role,account?.id||'',Number(account?.session_version||0),account?.login_id||'');
+      return json({ok:true,role,redirect:role==='doubts'?'/faculty/doubts':'/login.html'},200,{'set-cookie':cookie(session)});
     }
-    requireSession(request);
+    await requireSession(request,'resource');
     if(action==='add'&&request.method==='POST'){
       const item=validateResource(await request.json());
       const items=await mutateResources(current=>{

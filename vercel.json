@@ -8,6 +8,10 @@
     "api/faculty.js": {
       "maxDuration": 30
     },
+    "api/faculty-login-page.js": {
+      "maxDuration": 15,
+      "includeFiles": "server/templates/faculty-login-shell.html"
+    },
     "api/student-reviews.js": {
       "maxDuration": 30
     },
@@ -31,7 +35,9 @@
     { "source": "/fees", "destination": "/fees.html" },
     { "source": "/fees/due", "destination": "/fees.html" },
     { "source": "/finance", "destination": "/finance.html" },
+    { "source": "/login.html", "destination": "/api/faculty-login-page" },
     { "source": "/admin/doubts", "destination": "/api/admin-doubts" },
+    { "source": "/faculty/doubts", "destination": "/api/faculty-doubts" },
     { "source": "/faculty/:slug(doubts-[A-Za-z0-9_-]{24,})", "destination": "/api/faculty-doubts?slug=:slug" }
   ]
 }
