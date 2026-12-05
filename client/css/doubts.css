@@ -1,0 +1,695 @@
+/* My JEE Mentor — Private Doubt Tracker (Faculty & Admin) */
+
+.dt-boot-loading {
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  font-weight: 700;
+  color: #536071;
+  background: linear-gradient(180deg, #fffaf6 0%, #ffffff 100%);
+}
+
+.dt-shell {
+  min-height: 100vh;
+  background: radial-gradient(circle at top right, #fff1e6 0%, #fffaf6 36%, #ffffff 100%);
+  color: #1e293b;
+  padding-bottom: 56px;
+}
+
+.dt-topbar {
+  position: sticky;
+  top: 0;
+  z-index: 50;
+  background: rgba(255, 255, 255, 0.94);
+  backdrop-filter: blur(10px);
+  border-bottom: 1px solid #f0dfd2;
+}
+
+.dt-topbar-inner {
+  max-width: 1220px;
+  margin: 0 auto;
+  padding: 12px 20px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.dt-brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.dt-brand img {
+  height: 38px;
+  width: auto;
+  display: block;
+}
+
+.dt-brand-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.dt-portal-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  width: fit-content;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: #fff0e3;
+  border: 1px solid #f3c4a0;
+  color: #9a3d06;
+  font-size: 0.7rem;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.dt-portal-pill.is-admin {
+  background: #eef2ff;
+  border-color: #c7d2fe;
+  color: #15284f;
+}
+
+.dt-brand-title {
+  font-size: 1rem;
+  font-weight: 800;
+  color: #15284f;
+  line-height: 1.2;
+}
+
+.dt-topbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.dt-user-chip {
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: #fff7f0;
+  border: 1px solid #f0dfd2;
+  color: #7f3b14;
+  font-size: 0.82rem;
+  font-weight: 700;
+}
+
+.dt-main {
+  max-width: 1220px;
+  margin: 0 auto;
+  padding: 28px 20px 0;
+  display: grid;
+  gap: 22px;
+}
+
+.dt-card {
+  background: #ffffff;
+  border: 1px solid #f0dfd2;
+  border-radius: 20px;
+  padding: clamp(20px, 2.8vw, 28px);
+  box-shadow: 0 14px 36px rgba(57, 32, 14, 0.05);
+}
+
+.dt-auth-card {
+  max-width: 480px;
+  margin: 42px auto 0;
+}
+
+.dt-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  margin-bottom: 18px;
+  flex-wrap: wrap;
+}
+
+.dt-card-head h1,
+.dt-card-head h2,
+.dt-card-head h3 {
+  margin: 4px 0 0;
+  color: #15284f;
+}
+
+.dt-card-sub {
+  margin: 6px 0 0;
+  color: #64748b;
+  font-size: 0.9rem;
+  line-height: 1.5;
+}
+
+/* KPI Grid */
+.dt-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 16px;
+}
+
+.dt-kpi-card {
+  background: #ffffff;
+  border: 1px solid #f0dfd2;
+  border-radius: 18px;
+  padding: 18px 20px;
+  box-shadow: 0 10px 26px rgba(57, 32, 14, 0.04);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  position: relative;
+  overflow: hidden;
+}
+
+.dt-kpi-card::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 3px;
+  background: linear-gradient(90deg, #f47721, #fb923c);
+}
+
+.dt-kpi-card.is-navy::before {
+  background: linear-gradient(90deg, #15284f, #3b82f6);
+}
+
+.dt-kpi-card.is-green::before {
+  background: linear-gradient(90deg, #059669, #34d399);
+}
+
+.dt-kpi-label {
+  font-size: 0.76rem;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: #64748b;
+}
+
+.dt-kpi-value {
+  font-size: clamp(1.55rem, 2.4vw, 2rem);
+  font-weight: 850;
+  color: #15284f;
+  line-height: 1.15;
+}
+
+.dt-kpi-meta {
+  font-size: 0.8rem;
+  color: #64748b;
+}
+
+/* Forms */
+.dt-form {
+  display: grid;
+  gap: 16px;
+}
+
+.dt-form-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.dt-field {
+  display: grid;
+  gap: 7px;
+  color: #364152;
+  font-size: 0.86rem;
+  font-weight: 700;
+}
+
+.dt-field input,
+.dt-field select,
+.dt-field textarea {
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 12px;
+  border: 1px solid #d6dbe2;
+  border-radius: 10px;
+  background: #ffffff;
+  color: #1e293b;
+  font: inherit;
+  font-weight: 500;
+}
+
+.dt-field textarea {
+  resize: vertical;
+  min-height: 104px;
+}
+
+.dt-field input:focus,
+.dt-field select:focus,
+.dt-field textarea:focus {
+  outline: 3px solid rgba(244, 119, 33, 0.2);
+  border-color: #f47721;
+}
+
+.dt-field-hint {
+  font-size: 0.78rem;
+  font-weight: 500;
+  color: #64748b;
+}
+
+/* Video Upload Box */
+.dt-upload-box {
+  border: 1.5px dashed #e7b895;
+  border-radius: 14px;
+  background: #fffaf6;
+  padding: 16px;
+  display: grid;
+  gap: 10px;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.dt-upload-box.is-dragover {
+  border-color: #f47721;
+  background: #fff1e6;
+}
+
+.dt-upload-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.dt-upload-file-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 0.84rem;
+  color: #1e293b;
+  flex-wrap: wrap;
+}
+
+.dt-progress-track {
+  width: 100%;
+  height: 8px;
+  border-radius: 999px;
+  background: #f1e3d8;
+  overflow: hidden;
+}
+
+.dt-progress-fill {
+  height: 100%;
+  width: 0%;
+  background: linear-gradient(90deg, #f47721, #ea580c);
+  transition: width 0.18s ease;
+}
+
+.dt-status {
+  min-height: 1.3em;
+  margin: 2px 0 0;
+  font-size: 0.88rem;
+  font-weight: 600;
+  color: #475569;
+}
+
+.dt-status.is-error {
+  color: #b42318;
+}
+
+.dt-status.is-success {
+  color: #067647;
+}
+
+/* Filter Toolbar & Presets */
+.dt-admin-top-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) minmax(280px, 0.85fr);
+  gap: 18px;
+}
+
+.dt-preset-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+
+.dt-preset-btn {
+  padding: 7px 13px;
+  border-radius: 999px;
+  border: 1px solid #e2d4c8;
+  background: #fffaf6;
+  color: #7f3b14;
+  font-size: 0.8rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.dt-preset-btn.is-active {
+  background: #f47721;
+  border-color: #f47721;
+  color: #ffffff;
+}
+
+.dt-filters-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 12px;
+  align-items: end;
+}
+
+.dt-rate-form {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.dt-rate-form .dt-field {
+  flex: 1;
+  min-width: 140px;
+}
+
+/* Tables */
+.dt-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  border: 1px solid #eceef1;
+  border-radius: 14px;
+}
+
+.dt-table {
+  width: 100%;
+  border-collapse: collapse;
+  background: #ffffff;
+  text-align: left;
+  min-width: 720px;
+}
+
+.dt-table th,
+.dt-table td {
+  padding: 12px 14px;
+  border-bottom: 1px solid #eef0f3;
+  font-size: 0.85rem;
+  vertical-align: top;
+}
+
+.dt-table th {
+  background: #fff6ef;
+  color: #7f3b14;
+  font-size: 0.74rem;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.dt-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.dt-question-cell {
+  max-width: 380px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  line-height: 1.48;
+  color: #1e293b;
+}
+
+.dt-subject-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: #fff0e3;
+  border: 1px solid #f4c8a6;
+  color: #9a3d06;
+  font-size: 0.74rem;
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+.dt-status-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 0.74rem;
+  font-weight: 800;
+}
+
+.dt-status-chip.is-active {
+  background: #ecfdf3;
+  color: #067647;
+  border: 1px solid #a6f4c5;
+}
+
+.dt-status-chip.is-inactive {
+  background: #f1f5f9;
+  color: #475569;
+  border: 1px solid #cbd5e1;
+}
+
+.dt-actions-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.dt-btn-sm {
+  padding: 6px 11px;
+  border-radius: 8px;
+  border: 1px solid #d6dbe2;
+  background: #ffffff;
+  color: #1e293b;
+  font-size: 0.76rem;
+  font-weight: 700;
+  cursor: pointer;
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.dt-btn-sm:hover {
+  border-color: #f47721;
+  background: #fff7f0;
+  color: #9a3d06;
+}
+
+.dt-btn-sm.is-danger {
+  border-color: #f5b5b0;
+  background: #fff5f5;
+  color: #b42318;
+}
+
+.dt-btn-sm.is-danger:hover {
+  border-color: #d92d20;
+  background: #fee4e2;
+}
+
+.dt-btn-sm:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+
+/* Video Modal */
+.dt-modal[hidden] {
+  display: none !important;
+}
+
+.dt-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 160;
+  background: rgba(15, 23, 42, 0.72);
+  backdrop-filter: blur(4px);
+  display: grid;
+  place-items: center;
+  padding: 20px;
+}
+
+.dt-modal-card {
+  width: min(100%, 760px);
+  background: #ffffff;
+  border-radius: 18px;
+  border: 1px solid #f0dfd2;
+  padding: 20px;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.35);
+  display: grid;
+  gap: 14px;
+}
+
+.dt-modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.dt-modal-head h3 {
+  margin: 0;
+  color: #15284f;
+  font-size: 1.05rem;
+}
+
+.dt-video-player {
+  width: 100%;
+  max-height: 70vh;
+  border-radius: 12px;
+  background: #0f172a;
+}
+
+/* Faculty management inline row */
+.dt-faculty-grid {
+  display: grid;
+  grid-template-columns: minmax(260px, 0.9fr) minmax(0, 1.5fr);
+  gap: 18px;
+  align-items: start;
+}
+
+.dt-empty {
+  padding: 26px 16px;
+  text-align: center;
+  color: #64748b;
+  font-size: 0.9rem;
+}
+
+/* Dark Theme */
+html.dark-theme .dt-boot-loading,
+html.dark-theme .dt-shell {
+  background: linear-gradient(180deg, #171d27 0%, #111720 100%);
+  color: #e5e9ef;
+}
+
+html.dark-theme .dt-topbar {
+  background: rgba(23, 29, 39, 0.92);
+  border-color: #343d49;
+}
+
+html.dark-theme .dt-brand-title,
+html.dark-theme .dt-card-head h1,
+html.dark-theme .dt-card-head h2,
+html.dark-theme .dt-card-head h3,
+html.dark-theme .dt-kpi-value,
+html.dark-theme .dt-modal-head h3 {
+  color: #f3f4f6;
+}
+
+html.dark-theme .dt-card,
+html.dark-theme .dt-kpi-card,
+html.dark-theme .dt-modal-card {
+  background: #1b222d;
+  border-color: #36404d;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.28);
+}
+
+html.dark-theme .dt-portal-pill {
+  background: #35271e;
+  border-color: #81502f;
+  color: #ffd3b2;
+}
+
+html.dark-theme .dt-portal-pill.is-admin {
+  background: #1e293b;
+  border-color: #3b82f6;
+  color: #bfdbfe;
+}
+
+html.dark-theme .dt-user-chip {
+  background: #2b221c;
+  border-color: #6f482c;
+  color: #ffd3b2;
+}
+
+html.dark-theme .dt-card-sub,
+html.dark-theme .dt-kpi-label,
+html.dark-theme .dt-kpi-meta,
+html.dark-theme .dt-field-hint,
+html.dark-theme .dt-empty {
+  color: #b7c0ce;
+}
+
+html.dark-theme .dt-field {
+  color: #d8dee8;
+}
+
+html.dark-theme .dt-field input,
+html.dark-theme .dt-field select,
+html.dark-theme .dt-field textarea {
+  background: #151b24;
+  border-color: #46505f;
+  color: #f3f4f6;
+}
+
+html.dark-theme .dt-upload-box {
+  background: #151b24;
+  border-color: #7c4d2d;
+}
+
+html.dark-theme .dt-upload-file-meta,
+html.dark-theme .dt-question-cell {
+  color: #e5e9ef;
+}
+
+html.dark-theme .dt-table-wrap,
+html.dark-theme .dt-table {
+  background: #171e28;
+  border-color: #37404d;
+}
+
+html.dark-theme .dt-table th {
+  background: #29231f;
+  color: #ffd3b2;
+  border-color: #37404d;
+}
+
+html.dark-theme .dt-table td {
+  border-color: #343d49;
+}
+
+html.dark-theme .dt-preset-btn,
+html.dark-theme .dt-btn-sm {
+  background: #1f2734;
+  border-color: #3f4a5a;
+  color: #e5e9ef;
+}
+
+html.dark-theme .dt-preset-btn.is-active {
+  background: #f47721;
+  border-color: #f47721;
+  color: #ffffff;
+}
+
+html.dark-theme .dt-btn-sm.is-danger {
+  background: #351c1a;
+  border-color: #7a2e28;
+  color: #fda29b;
+}
+
+html.dark-theme .dt-status.is-error {
+  color: #ff8c83;
+}
+
+html.dark-theme .dt-status.is-success {
+  color: #72d7a4;
+}
+
+@media (max-width: 960px) {
+  .dt-admin-top-grid,
+  .dt-faculty-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .dt-filters-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 640px) {
+  .dt-form-grid-2,
+  .dt-filters-grid {
+    grid-template-columns: 1fr;
+  }
+}

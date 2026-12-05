@@ -16,11 +16,22 @@
     },
     "api/finance.js": {
       "maxDuration": 30
+    },
+    "api/doubts.js": {
+      "maxDuration": 30
+    },
+    "api/admin-doubts.js": {
+      "maxDuration": 15
+    },
+    "api/faculty-doubts.js": {
+      "maxDuration": 15
     }
   },
   "rewrites": [
     { "source": "/fees", "destination": "/fees.html" },
     { "source": "/fees/due", "destination": "/fees.html" },
-    { "source": "/finance", "destination": "/finance.html" }
+    { "source": "/finance", "destination": "/finance.html" },
+    { "source": "/admin/doubts", "destination": "/api/admin-doubts" },
+    { "source": "/faculty/:slug(doubts-[A-Za-z0-9_-]{24,})", "destination": "/api/faculty-doubts?slug=:slug" }
   ]
 }
