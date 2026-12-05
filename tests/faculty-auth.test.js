@@ -17,6 +17,7 @@ const { handleFacultyRequest, getFacultySessionInfo } = await import('../server/
 const { handleDoubtsRequest } = await import('../server/_doubts-handler.js');
 const { createFaculty, updateFaculty, getFacultyById } = await import('../server/doubts-db.js');
 const { renderFacultyDoubtsResponse } = await import('../server/doubts-pages.js');
+const { default: facultyLoginPage } = await import('../api/faculty-login-page.js');
 
 function request(pathAndQuery, { method = 'GET', cookie = '', body, ip = '203.0.113.40' } = {}) {
   const headers = new Headers({ origin: 'https://myjeementor.com', 'x-forwarded-for': ip });
@@ -38,6 +39,24 @@ async function login(id, password, ip) {
 }
 
 test.after(() => fs.rmSync(tempDir, { recursive: true, force: true }));
+
+test('GET /login.html serves status 200 with the faculty login form', async () => {
+  const headers = {};
+  let body = '';
+  const response = {
+    statusCode: 0,
+    setHeader(name, value) { headers[name.toLowerCase()] = value; },
+    end(value = '') { body = String(value); }
+  };
+  await facultyLoginPage({
+    headers: { host: 'myjeementor.com', cookie: 'mjm_faculty_session=invalid' }
+  }, response);
+  assert.equal(response.statusCode, 200);
+  assert.match(headers['content-type'], /text\/html/);
+  assert.match(body, /<form[ >]/i);
+  assert.match(body, /name="id"/);
+  assert.match(body, /name="password"/);
+});
 
 test('shared login shell does not load Doubt Tracker assets', () => {
   const loginHtml = fs.readFileSync(new URL('../server/templates/faculty-login-shell.html', import.meta.url), 'utf8');

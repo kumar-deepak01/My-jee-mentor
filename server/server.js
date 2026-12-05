@@ -12,7 +12,7 @@ import feesRoute from './fees-route.js';
 import financeRoute from './finance-route.js';
 import doubtsRoute from './doubts-route.js';
 import {renderAdminDoubtsResponse,renderFacultyDoubtsResponse,renderLegacyFacultyDoubtsRedirect} from './doubts-pages.js';
-import {getFacultySessionInfo} from './_faculty-handler.js';
+import facultyLoginPage from '../api/faculty-login-page.js';
 import {CHAT_FALLBACK,handleChatRequest} from './_chat-handler.js';
 const app=express(),here=path.dirname(fileURLToPath(import.meta.url)),clientRoot=path.resolve(here,'../client');
 app.disable('x-powered-by');app.set('trust proxy',1);
@@ -32,13 +32,7 @@ app.use('/api',leads);
 app.all('/api/chat',async(req,res)=>{try{const result=await handleChatRequest({method:req.method,body:req.body,ip:req.ip});res.set('Cache-Control','no-store').status(result.status).json(result.body);}catch{res.set('Cache-Control','no-store').status(200).json({reply:CHAT_FALLBACK});}});
 app.get(['/fees', '/fees/due'], (req, res) => res.sendFile(path.join(clientRoot, 'fees.html')));
 app.get('/finance', (req, res) => res.sendFile(path.join(clientRoot, 'finance.html')));
-app.get('/login.html', async (req, res, next) => {
-  try {
-    const session=await getFacultySessionInfo(new Request(`${req.protocol}://${req.get('host')}${req.originalUrl}`,{headers:{cookie:req.headers.cookie||''}}));
-    if(session?.role==='doubts')return res.redirect(302,'/faculty/doubts');
-    return res.sendFile(path.join(here,'templates','faculty-login-shell.html'),{headers:{'cache-control':'no-store','x-robots-tag':'noindex, follow'}});
-  } catch(error) { return next(error); }
-});
+app.get('/login.html', facultyLoginPage);
 app.get('/admin/doubts', async (req, res) => {
   const response = renderAdminDoubtsResponse(new Request(`${req.protocol}://${req.get('host')}${req.originalUrl}`, { headers: { cookie: req.headers.cookie || '' } }));
   response.headers.forEach((value, name) => res.setHeader(name, value));

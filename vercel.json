@@ -10,7 +10,7 @@
     },
     "api/faculty-login-page.js": {
       "maxDuration": 15,
-      "includeFiles": "server/templates/faculty-login-shell.html"
+      "includeFiles": "server/templates/**"
     },
     "api/student-reviews.js": {
       "maxDuration": 30
